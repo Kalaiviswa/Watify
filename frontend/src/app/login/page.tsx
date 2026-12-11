@@ -88,7 +88,7 @@ function LoginForm() {
         Watify is a single-user app. Enter your admin credentials.
       </p>
 
-      <form onSubmit={onSubmit} className="space-y-4" noValidate>
+      <form method="post" onSubmit={onSubmit} className="space-y-4" noValidate>
         <div>
           <label htmlFor="username" className="block text-sm font-medium mb-1">
             Username

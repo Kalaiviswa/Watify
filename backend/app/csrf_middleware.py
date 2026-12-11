@@ -22,6 +22,9 @@ Bypass matrix:
    before any session exists; they cannot rely on `X-Requested-With`
    for first-load UX, and the frontend wraps both through `apiFetch`
    which sets the header anyway.
+4. A correct API key (`X-API-Key` / `Authorization: Bearer`) outside
+   `/api/auth/` -- programmatic clients send no browser cookie, so
+   there is nothing to forge.
 
 Anything else: require the header OR a matching Origin.
 """
@@ -34,6 +37,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
+from app.identity import api_key_matches, presented_api_key
 from app.settings import settings
 
 log = logging.getLogger(__name__)
@@ -58,6 +62,14 @@ class CSRFMiddleware(BaseHTTPMiddleware):
         if request.method in _SAFE_METHODS:
             return await call_next(request)
         if path in _ALLOWLIST:
+            return await call_next(request)
+
+        # A request authenticated by a correct API key carries no browser
+        # cookie, so there is nothing for a forged page to ride on. A wrong
+        # key does not earn this exemption; it falls through to the normal
+        # check below (and AuthMiddleware then refuses it).
+        key = presented_api_key(request.headers)
+        if key is not None and not path.startswith("/api/auth/") and api_key_matches(key):
             return await call_next(request)
 
         xrw = request.headers.get("x-requested-with")

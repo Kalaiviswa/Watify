@@ -88,7 +88,7 @@ export default function RegisterPage() {
         will not be able to reset it from this UI.
       </p>
 
-      <form onSubmit={onSubmit} className="space-y-4" noValidate>
+      <form method="post" onSubmit={onSubmit} className="space-y-4" noValidate>
         <div>
           <label htmlFor="username" className="block text-sm font-medium mb-1">
             Username

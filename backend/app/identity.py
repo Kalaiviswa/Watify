@@ -17,13 +17,14 @@ from __future__ import annotations
 
 import hashlib
 import secrets
+from collections.abc import Mapping
 
 from app.settings import settings
 
 
 def is_configured() -> bool:
-    """Auth + cookie signing requires app_secret. Other features (groups,
-    jobs, wars connect) run fine without it."""
+    """Auth + cookie signing requires app_secret. Without it the data API
+    refuses every request (AuthMiddleware answers 503 auth_not_configured)."""
     return bool(settings.app_secret)
 
 
@@ -44,6 +45,26 @@ def generate_secret_hex(nbytes: int = 32) -> str:
     install.sh's Python-side helpers and as the canonical generator
     referenced by `.env.example`."""
     return secrets.token_hex(nbytes)
+
+
+def presented_api_key(headers: Mapping[str, str]) -> str | None:
+    """Return the API key a request presents, or None when it presents none.
+
+    `X-API-Key: <key>` wins over `Authorization: Bearer <key>`. A header that
+    is present but empty returns "" (a presented, wrong key) so the caller
+    refuses it instead of falling back to the cookie. Other Authorization
+    schemes are not keys and are ignored. `headers` must be case-insensitive
+    (Starlette's `request.headers` is).
+    """
+    key = headers.get("x-api-key")
+    if key is not None:
+        return key.strip()
+    auth = headers.get("authorization")
+    if auth is not None:
+        scheme, _, value = auth.partition(" ")
+        if scheme.lower() == "bearer":
+            return value.strip()
+    return None
 
 
 def api_key_matches(provided: str) -> bool:

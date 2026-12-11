@@ -66,8 +66,10 @@ class Settings(BaseSettings):
     # them across re-installs. Auth endpoints (TKT-0024) require
     # `app_secret` to operate; the boot guard logs a WARN when empty.
     #   - app_secret: signing key for JWT / cookie HMAC / CSRF tokens.
-    #   - api_key:    bearer token for future programmatic clients
-    #                 (the openalgo-style "X-API-KEY" pattern).
+    #   - api_key:    credential for programmatic clients (a bot): send it as
+    #                 `X-API-Key: <key>` or `Authorization: Bearer <key>`.
+    #                 It reaches the data API but never /api/auth/*. Empty
+    #                 means no key is accepted.
     # Separate keys so rotating one doesn't invalidate the other.
     app_secret: str = ""
     api_key: str = ""
