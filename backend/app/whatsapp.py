@@ -20,6 +20,7 @@ import logging
 import os
 import concurrent.futures
 import queue
+import sqlite3
 import threading
 import time
 from dataclasses import dataclass, field
@@ -127,6 +128,8 @@ WATCHDOG_INTERVAL_S = 5
 # the only wars handle, so a slow send also delays the ones queued behind it.
 SEND_TIMEOUT_S = 30.0
 
+_PREF_MANUAL_DISCONNECT = "wa_manual_disconnect"
+
 
 class SendFailed(RuntimeError):
     """wars refused or could not complete one send. The client itself is fine."""
@@ -165,6 +168,93 @@ class WaSingleton:
     _cycling: bool = False
     _auto_cycle_count: int = 0
     _watchdog: Optional[threading.Thread] = None
+
+    # --- saved session / auto-connect after a restart ---
+
+    @staticmethod
+    def _pref_get(key: str) -> Optional[str]:
+        from sqlmodel import Session
+
+        from app.db import engine
+        from app.models import AppSetting
+
+        try:
+            with Session(engine) as db:
+                row = db.get(AppSetting, key)
+                return row.value if row else None
+        except Exception:  # noqa: BLE001
+            return None
+
+    @staticmethod
+    def _pref_set(key: str, value: str) -> None:
+        from sqlmodel import Session
+
+        from app.db import engine
+        from app.models import AppSetting
+
+        try:
+            with Session(engine) as db:
+                row = db.get(AppSetting, key)
+                if row is None:
+                    db.add(AppSetting(key=key, value=value))
+                else:
+                    row.value = value
+                    db.add(row)
+                db.commit()
+        except Exception:  # noqa: BLE001
+            log.exception("could not save setting %s", key)
+
+    @classmethod
+    def manual_disconnect(cls) -> bool:
+        """True when the operator pressed Disconnect (survives restarts)."""
+        return cls._pref_get(_PREF_MANUAL_DISCONNECT) == "1"
+
+    @classmethod
+    def has_saved_session(cls) -> bool:
+        """True when a linked WhatsApp device is saved, so connecting needs no
+        QR or pair code. Encrypted mode: the wa_session row. File mode: a
+        device row with a phone number in whatsapp.db."""
+        try:
+            if settings.session_encryption_key:
+                from sqlmodel import Session
+
+                from app import session_crypto as sc
+                from app.db import engine
+
+                with Session(engine) as db:
+                    return bool(sc.has_session(db))
+            if not DB_PATH.exists():
+                return False
+            con = sqlite3.connect(f"file:{DB_PATH.as_posix()}?mode=ro", uri=True, timeout=3)
+            try:
+                n = con.execute(
+                    "select count(*) from device where pn is not null and pn != ''"
+                ).fetchone()[0]
+            finally:
+                con.close()
+            return n > 0
+        except Exception:  # noqa: BLE001
+            return False
+
+    @classmethod
+    def auto_connect(cls) -> bool:
+        """Called at startup: reconnect to the saved session without a click.
+        Returns True if a connection was started."""
+        if not (
+            settings.wa_auto_connect
+            and not cls.manual_disconnect()
+            and cls.has_saved_session()
+        ):
+            log.info(
+                "wars: not auto-connecting (auto=%s manual_disconnect=%s saved_session=%s)",
+                settings.wa_auto_connect,
+                cls.manual_disconnect(),
+                cls.has_saved_session(),
+            )
+            return False
+        log.info("wars: saved session found -- reconnecting automatically")
+        cls.connect()
+        return True
 
     # --- state helpers ---
 
@@ -607,6 +697,7 @@ class WaSingleton:
         (the QR data-URL surfaces on ``ClientState.qr_data_url`` via
         the @on_qr callback).
         """
+        cls._pref_set(_PREF_MANUAL_DISCONNECT, "0")
         cls._ensure_worker()
         cls._ready_event.wait(timeout=5.0)
         snap = cls.snapshot()
@@ -618,6 +709,8 @@ class WaSingleton:
 
     @classmethod
     def disconnect(cls) -> ClientState:
+        # Remember it across restarts: the operator chose to be offline.
+        cls._pref_set(_PREF_MANUAL_DISCONNECT, "1")
         # Optimistic state flip: wars.disconnect is idempotent, the worker
         # will catch up. UI doesn't have to wait one poll for the truth.
         cls._set(state="disconnected", clear_qr=True, clear_pair_code=True, owner_phone=None)
@@ -641,6 +734,7 @@ class WaSingleton:
         from app.db import engine
 
         log.info("wars: unlink requested -- tearing down worker and wiping session")
+        cls._pref_set(_PREF_MANUAL_DISCONNECT, "0")
 
         # 1. Tell the worker to stop (it will call wa.disconnect()).
         if cls._worker is not None and cls._worker.is_alive():

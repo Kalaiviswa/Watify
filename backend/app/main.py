@@ -1,4 +1,5 @@
 import logging
+import threading
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
@@ -15,6 +16,7 @@ from app.auth_middleware import AuthMiddleware
 from app.csrf_middleware import CSRFMiddleware
 from app.db import engine, init_db
 from app.recovery import reconcile_jobs
+from app.whatsapp import WaSingleton
 from app.identity import fingerprint as app_fingerprint
 from app.identity import is_configured as identity_configured
 from app.limiter import limiter, rate_limit_handler
@@ -50,6 +52,9 @@ async def lifespan(app: FastAPI):
     except Exception:  # noqa: BLE001 - never block startup on repair
         log.exception("startup job reconciliation failed")
     scheduler_resume()
+    # Restore the linked WhatsApp session without a click (in the background,
+    # so a slow connect never delays startup).
+    threading.Thread(target=WaSingleton.auto_connect, name="wa-auto-connect", daemon=True).start()
     try:
         yield
     finally:

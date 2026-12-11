@@ -20,6 +20,9 @@ class WaState(BaseModel):
     owner_phone: str | None = None
     last_error: str | None = None
     last_event_at: str | None = None
+    # True when a linked device is saved: Watify reconnects by itself after a
+    # restart, with no QR or pair code.
+    session_saved: bool = False
 
 
 class WaConnectRequest(BaseModel):
@@ -61,6 +64,7 @@ def _snapshot_to_dto() -> WaState:
         owner_phone=owner_display,
         last_error=snap.last_error,
         last_event_at=snap.last_event_at,
+        session_saved=WaSingleton.has_saved_session(),
     )
 
 

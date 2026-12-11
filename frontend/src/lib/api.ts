@@ -124,6 +124,8 @@ export type WaState = {
   owner_phone: string | null;
   last_error: string | null;
   last_event_at: string | null;
+  // A linked device is saved: the app reconnects by itself after a restart.
+  session_saved?: boolean;
 };
 
 export type WaSendResult = {

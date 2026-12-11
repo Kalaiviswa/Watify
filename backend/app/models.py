@@ -129,3 +129,12 @@ class User(SQLModel, table=True):
     refresh_secret: str = Field(min_length=1)
     created_at: datetime = Field(default_factory=_now)
     last_login_at: datetime | None = None
+
+
+class AppSetting(SQLModel, table=True):
+    """Small key/value store for settings that must survive a restart."""
+
+    __tablename__ = "app_setting"
+
+    key: str = Field(primary_key=True, max_length=64)
+    value: str = Field(max_length=512)

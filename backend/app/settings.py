@@ -75,6 +75,11 @@ class Settings(BaseSettings):
     # reminder arriving after the webinar is worse than none).
     missed_job_grace_s: int = Field(default=300, ge=1, le=86400)
 
+    # Reconnect to the saved WhatsApp session when the backend starts, with no
+    # QR or pair code. An explicit Disconnect is respected. Set false to
+    # require a click on Connect after every restart.
+    wa_auto_connect: bool = True
+
     @field_validator("default_country_code")
     @classmethod
     def _check_default_country_code(cls, v: str) -> str:

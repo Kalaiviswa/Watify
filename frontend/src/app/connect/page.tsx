@@ -215,6 +215,13 @@ function ConnectInner() {
       ) : null}
 
       {waState?.state === "ready" ? (
+        <p className="text-xs text-zinc-600 dark:text-zinc-400" data-testid="auto-reconnect-note">
+          This device stays linked. After a restart Watify reconnects by itself, with no new QR code or pair
+          code.
+        </p>
+      ) : null}
+
+      {waState?.state === "ready" ? (
         <ReadyPanel
           ownerPhone={waState.owner_phone}
           onDisconnect={() => requestDisconnect()}
