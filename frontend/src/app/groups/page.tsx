@@ -172,9 +172,17 @@ function GroupDetailPanel({
       setPhone("");
     } catch (e) {
       if (e instanceof ApiError) {
-        if (e.status === 409) setRowErr("This group is full (20).");
+        if (e.status === 409 && e.message === "duplicate_contact")
+          setRowErr("That number is already in this group.");
+        else if (e.status === 409) setRowErr(`This group is full (${GROUP_MAX}).`);
         else if (e.status === 422)
-          setRowErr("Phone is not valid. Use digits + optional country code.");
+          // The API explains what is wrong with the number (for example, it
+          // needs a country code). A schema-level 422 only says "HTTP 422".
+          setRowErr(
+            e.message.startsWith("HTTP")
+              ? "Name or phone is not valid. Include the country code, e.g. +91 98765 43210."
+              : e.message,
+          );
         else setRowErr(e.message);
       } else {
         setRowErr("Could not add contact.");

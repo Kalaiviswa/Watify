@@ -5,8 +5,8 @@ Single-user WhatsApp notification service for sending messages to curated friend
 ## Features
 - Pair WhatsApp via browser QR scan or 8-character pair-code (Settings -> Linked devices -> Link with phone number).
 - Multiple named friend groups, hard-capped at **20 contacts** each.
-- Bulk-add contacts (max 20 rows per upload, all-or-nothing validation, duplicates skipped).
-- Send Now or schedule a one-time future send. Per-recipient random delay between user-configured `min/max` seconds (default 3-30s). One message at a time per group; persistent across restarts via APScheduler.
+- Bulk-add contacts (max 20 rows per upload, all-or-nothing validation, duplicates skipped). Phone numbers need a country code (`+91 98765 43210`); bare 10-digit numbers are refused unless `WATIFY_DEFAULT_COUNTRY_CODE` is set. Adding the same number twice to a group is refused.
+- Send Now or schedule a one-time future send. A scheduled time must carry a zone (`2026-12-20T19:00:00+05:30` or `...Z`); a time without one is refused instead of guessed. The API always returns times in UTC with a `Z`. Per-recipient random delay between user-configured `min/max` seconds (default 3-30s). One message at a time per group; persistent across restarts via APScheduler.
 - Live job + per-attempt history. Phone numbers redacted in logs.
 - Single-user auth: argon2id password, JWT in httpOnly cookies, CSRF gate. The first `/register` claims the lone admin slot; subsequent register attempts return `409 registration_closed`.
 - Dark + light theme toggle (persists in `localStorage`, dark by default).

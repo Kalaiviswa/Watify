@@ -8,7 +8,7 @@ keeps working with no env file present.
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import Field
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _BACKEND_DIR = Path(__file__).resolve().parent.parent
@@ -60,6 +60,24 @@ class Settings(BaseSettings):
     # fallback when the operator wants the Ready panel populated
     # before any echo arrives.
     owner_phone: str | None = None
+
+    # Optional country code (digits, no +) used to complete a bare 10-digit
+    # number such as `9876543210` or `09876543210`. Empty (default) = strict:
+    # such numbers are refused with a message asking for the country code,
+    # because guessing the country silently misdirects messages. Set to `91`
+    # when every sign-up sheet is Indian. Numbers that already carry a
+    # country code (+..., 00..., or 11-15 digits) are never changed.
+    default_country_code: str = ""
+
+    @field_validator("default_country_code")
+    @classmethod
+    def _check_default_country_code(cls, v: str) -> str:
+        v = (v or "").strip().lstrip("+")
+        if v and not (v.isascii() and v.isdigit() and 1 <= len(v) <= 3 and v[0] != "0"):
+            raise ValueError(
+                "WATIFY_DEFAULT_COUNTRY_CODE must be 1-3 digits without a leading 0 or +, e.g. 91"
+            )
+        return v
 
     # TKT-0031: per-install identity. install/install.sh generates both
     # values via `openssl rand -hex 32` on fresh setup and preserves

@@ -22,6 +22,7 @@ from app.models import (
     SendJob,
 )
 from app.scheduler import aps_job_id, get_scheduler
+from app.timeutil import ScheduleError, UtcDatetime, parse_schedule
 
 router = APIRouter(tags=["send"])
 
@@ -59,12 +60,12 @@ class SendJobRead(BaseModel):
     group_name: str
     message_preview: str
     status: JobStatus
-    scheduled_at: datetime | None
-    started_at: datetime | None
-    finished_at: datetime | None
+    scheduled_at: UtcDatetime | None
+    started_at: UtcDatetime | None
+    finished_at: UtcDatetime | None
     min_delay_s: int
     max_delay_s: int
-    created_at: datetime
+    created_at: UtcDatetime
     counts: JobCounts
 
 
@@ -74,7 +75,7 @@ class SendAttemptRead(BaseModel):
     contact_name: str
     contact_phone_redacted: str
     status: AttemptStatus
-    sent_at: datetime | None
+    sent_at: UtcDatetime | None
     error: str | None
 
 
@@ -155,14 +156,13 @@ def create_send(
         scheduled_at = None
     else:
         try:
-            run_at = datetime.fromisoformat(body.schedule)
-        except ValueError:
+            # Aware UTC. A time with no zone is refused, never guessed.
+            run_at = parse_schedule(body.schedule)
+        except ScheduleError as e:
             raise HTTPException(
                 status_code=422,
-                detail="schedule must be 'now' or an ISO 8601 datetime",
+                detail={"error": e.code, "detail": e.message},
             )
-        if run_at.tzinfo is None:
-            run_at = run_at.replace(tzinfo=timezone.utc)
         if run_at <= _now():
             raise HTTPException(status_code=422, detail="schedule_in_past")
         status_val = JobStatus.scheduled

@@ -26,6 +26,7 @@ from slowapi.util import get_remote_address
 from sqlmodel import Session
 
 from app import auth_lockout, auth_repo
+from app.timeutil import UtcDatetime
 from app.db import get_session
 from app.jwt_tokens import (
     AuthConfigError,
@@ -59,7 +60,7 @@ class LoginRequest(BaseModel):
 
 class MeResponse(BaseModel):
     username: str
-    created_at: datetime
+    created_at: UtcDatetime
 
 
 class AuthAck(BaseModel):

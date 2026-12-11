@@ -2,9 +2,9 @@
 so the wire shapes can evolve independently of the ORM.
 """
 
-from datetime import datetime
-
 from pydantic import BaseModel, Field
+
+from app.timeutil import UtcDatetime
 
 
 class FriendGroupCreate(BaseModel):
@@ -25,20 +25,20 @@ class ContactRead(BaseModel):
     group_id: int
     name: str
     phone_e164: str
-    created_at: datetime
+    created_at: UtcDatetime
 
 
 class FriendGroupRead(BaseModel):
     id: int
     name: str
-    created_at: datetime
+    created_at: UtcDatetime
     contact_count: int
 
 
 class FriendGroupDetail(BaseModel):
     id: int
     name: str
-    created_at: datetime
+    created_at: UtcDatetime
     contacts: list[ContactRead]
 
 

@@ -185,6 +185,22 @@ def add_contact(
         phone = normalize_phone(body.phone)
     except InvalidPhoneError as e:
         raise HTTPException(status_code=422, detail=str(e))
+    existing = session.exec(
+        select(Contact).where(
+            Contact.group_id == group_id, Contact.phone_e164 == phone
+        )
+    ).first()
+    if existing is not None:
+        # The same person must not be messaged twice per send. (The bulk
+        # route already skips duplicates; the single add now refuses them.)
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "error": "duplicate_contact",
+                "detail": f"{existing.name} already has this number in the group",
+                "contact_id": existing.id,
+            },
+        )
     contact = Contact(group_id=group_id, name=name, phone_e164=phone)
     session.add(contact)
     session.commit()
