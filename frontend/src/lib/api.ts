@@ -1,3 +1,5 @@
+import { mutate } from "swr";
+
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE ?? "http://localhost:8000";
 
 export class ApiError extends Error {
@@ -48,6 +50,12 @@ export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> 
       ...(init?.headers ?? {}),
     },
   });
+  if (res.status === 401 && !path.startsWith("/api/auth/")) {
+    // The sign-in expired while the page was open. Tell the auth cache, so the
+    // page's route guard sends the user to the sign-in page, instead of the
+    // action failing with a vague error.
+    void mutate("/api/auth/me", null, { revalidate: false });
+  }
   if (!res.ok) {
     const body = await parseBody(res);
     const message =

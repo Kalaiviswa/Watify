@@ -43,7 +43,7 @@ phone and never sees the QR code or pair code.
 
 | Scope | Allows |
 |---|---|
-| `groups:read` | List and view groups. Phone numbers are shown hidden (`91XXXXXX3210`) unless the key also has `contacts:read`. |
+| `groups:read` | List and view groups, and the do-not-message list. Phone numbers are shown hidden (`91XXXXXX3210`) unless the key also has `contacts:read`. |
 | `contacts:read` | See full phone numbers. |
 | `groups:write` | Create and rename groups. |
 | `groups:delete` | Delete groups. A key cannot delete a group that still has waiting messages (`409 group_has_active_jobs`). |
@@ -124,7 +124,7 @@ Typical agent flow: `GET /api/groups?name=...`, create the group if the list is 
 curl -s -X POST $WATIFY/api/send -H "X-API-Key: $KEY" -H "Idempotency-Key: bootcamp-jan-2026-reminder-1" \
   -H "Content-Type: application/json" -d '{
   "group_id": 1,
-  "message": "Bootcamp starts Monday 7 pm. Reply STOP to opt out.",
+  "message": "Bootcamp starts Monday 7 pm. See you there!",
   "schedule": "now",
   "min_delay_s": 5, "max_delay_s": 10
 }'
@@ -135,30 +135,32 @@ website's History page with the key's name, the message and the people; you pres
 Approve sends it (now, or at its scheduled time); reject sends nothing.
 
 - **Who gets it is fixed when it is asked for.** People added to or removed from the group afterwards do not change an approved send.
-- **`Idempotency-Key` is required** (8 to 128 letters, digits or `. _ : -`). If a request times out, repeat it with the same key and body: you get the same job back (`200`, header `Idempotent-Replay: true`), never a second one. Reusing a key with a different message is `409 idempotency_conflict`. Make a new key for each new message.
-- **Pauses.** A key must leave at least 5 seconds between messages (`422 delay_too_short`). If you leave the delays out, 5 and 10 seconds are used.
-- **Limits.** In any 24 hours: 100 messages in total and 50 per key (`WATIFY_DAILY_CAP_GLOBAL`, `WATIFY_DAILY_CAP_PER_KEY`). Messages still waiting count as used, so queueing cannot get around it. Over the limit is `429 daily_cap`, with `limit`, `used`, `requested` and which limit (`"this key"` or `"all messages"`).
+- **`Idempotency-Key` is required** (8 to 128 letters, digits or `. _ : -`). If a request times out, repeat it with the same key and body: you get the same job back (`200`, header `Idempotent-Replay: true`), never a second one. Keys are remembered per API key, so two agents cannot clash. Reusing a key with a different message is `409 idempotency_conflict`. Make a new key for each new message.
+- **Fields.** `group_id`, `message` (1 to 4096 characters), `schedule` (`"now"`, or a time that **includes its zone**, such as `2026-12-12T18:00:00+05:30` or `...Z`; a time without a zone is refused, and so is one in the past), and optionally `min_delay_s` and `max_delay_s` (each up to 300). Each pause is random between the two.
+- **Pauses.** A key must leave at least 5 seconds between messages (`422 delay_too_short`). If you leave the delays out, 5 and 30 seconds are used.
+- **Replies are not handled.** Watify only sends. It does not read replies, so do not promise "reply STOP": when someone asks to stop, add their number to the do-not-message list (`POST /api/optout`, or on the website).
+- **Limits.** In any 24 hours: 100 messages in total and 50 per key (`WATIFY_DAILY_CAP_GLOBAL`, `WATIFY_DAILY_CAP_PER_KEY`). Messages still waiting count as used, so queueing cannot get around it. The website's own sends count toward the total too, and are refused when it is reached. Over the limit is `429 daily_cap`, with `limit`, `used`, `requested` and which limit (`"this key"` or `"all messages"`).
 - **Do-not-message list.** Numbers on it are skipped (recipient status `skipped`, error `opted_out`), checked just before each message, so a number added while a job runs is still honoured. This applies to every send, including the website's.
 - **One job at a time.** Jobs never send together; later ones wait their turn.
 - **Not approved in time.** A held job with a schedule whose time passes before you approve it is `missed` and never sent late.
 - **Cancel.** A key can cancel its own job with `DELETE /api/jobs/{id}`; recipients not yet messaged become `skipped`.
-- Poll `GET /api/jobs/{id}`: status `awaiting_approval`, `scheduled` or `pending`, `running`, then `completed` or `failed`. `counts` gives `sent` (accepted by WhatsApp, not proof of delivery), `failed` and `skipped`.
+- Poll `GET /api/jobs/{id}`: `awaiting_approval`, then `scheduled` or `pending`, `running`, and finally `completed`, `failed`, `cancelled` (you rejected it, or it was cancelled) or `missed`. `counts` gives `sent` (accepted by WhatsApp, not proof of delivery), `failed` and `skipped`.
 
 Suggested rollout: keep using approval for a couple of weeks and watch the History page before trusting an agent more.
 
 ## 5. Errors
 
-Errors look like `{"error": "group_full", "max": 20}` or `{"detail": "group_not_found"}`.
+The `409`, `422` and `429` answers carry a short code in `error` and often a sentence in `detail`. Errors look like `{"error": "group_full", "max": 20}` or `{"detail": "group_not_found"}`.
 
 | Status | Meaning |
 |---|---|
 | 401 | Missing, wrong, revoked or expired key. |
 | 403 | The key lacks the scope (`insufficient_scope`), or the action is for the website only (`session_only`). |
-| 404 | No such group, contact or job. |
 | 400 | Missing or malformed `Idempotency-Key`. |
+| 404 | No such group, contact or job. |
 | 409 | `group_full`, `group_name_taken`, `duplicate_contact`, `group_has_active_jobs`, `no_saved_session`, `idempotency_conflict`, `not_awaiting_approval`. |
 | 422 | Invalid input: phone without a country code, blank name, bad row in a sync. |
-| 429 | `daily_cap` (section 4). Also: ten wrong keys within 10 minutes from one address locks that address out of key requests for 15 minutes (`Retry-After` says how long), even for a correct key. Your website login is not affected. |
+| 429 | `daily_cap` (section 4); more than 5 send requests a minute (wait and retry); or ten wrong keys within 10 minutes from one address locks that address out of key requests for 15 minutes (`Retry-After` says how long), even for a correct key. Your website login is not affected. |
 
 ## 6. Reconnecting after a restart
 
@@ -166,7 +168,16 @@ Link the phone once on the website (**Connect**). After a restart Watify reconne
 code. Pressing Disconnect (website or API) is remembered, and Watify stays offline until you connect again.
 `WATIFY_WA_AUTO_CONNECT=false` turns this off.
 
-## 7. Python example
+## 7. Ready-made scripts
+
+- `scripts/agent_add_contacts.py`: add people to a group from a CSV file or the command line (`--dry-run` to preview, `--create` to make the group).
+- `scripts/agent_send_test.py`: ask to send a message to a group, then wait while you approve it on the History page.
+
+Both need only Python and the `WATIFY_KEY` environment variable; run either with `--help`.
+
+## 8. Python example
+
+Needs `pip install requests`.
 
 ```python
 import os, requests
