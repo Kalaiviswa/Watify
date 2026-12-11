@@ -13,6 +13,7 @@ const links = [
   { href: "/groups", label: "Groups" },
   { href: "/send", label: "Send" },
   { href: "/history", label: "History" },
+  { href: "/api-keys", label: "API" },
 ];
 
 export default function TopNav() {

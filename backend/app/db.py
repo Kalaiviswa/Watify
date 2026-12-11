@@ -1,13 +1,17 @@
 from collections.abc import Generator
 from pathlib import Path
 
-from sqlalchemy import text
+import logging
+
+from sqlalchemy import event, text
 from sqlmodel import Session, SQLModel, create_engine
 
 from app.settings import settings
 
 DB_PATH = Path(settings.app_db).resolve()
 DATABASE_URL = f"sqlite:///{DB_PATH.as_posix()}"
+
+log = logging.getLogger(__name__)
 
 engine = create_engine(
     DATABASE_URL,
@@ -16,23 +20,82 @@ engine = create_engine(
 )
 
 
+@event.listens_for(engine, "connect")
+def _sqlite_pragmas(dbapi_connection, _record) -> None:
+    """WAL lets readers and the writer overlap; the busy timeout makes a second
+    writer wait (up to 5 s) instead of failing at once with 'database is locked'."""
+    cur = dbapi_connection.cursor()
+    cur.execute("PRAGMA journal_mode=WAL")
+    cur.execute("PRAGMA busy_timeout=5000")
+    cur.close()
+
+
 def init_db() -> None:
     from app import models  # noqa: F401 — ensure models are registered
 
+    _retire_old_api_key_table()
     SQLModel.metadata.create_all(engine)
     _add_missing_columns()
+    _add_unique_indexes()
+
+
+def _retire_old_api_key_table() -> None:
+    """An earlier, unreleased key design left an `api_key` table without the
+    `scopes` column. create_all cannot alter it, so set it aside (renamed, not
+    deleted; its keys were never valid for the current design) and let the
+    current table be created."""
+    with engine.begin() as conn:
+        cols = {r[1] for r in conn.execute(text("PRAGMA table_info(api_key)"))}
+        if cols and "scopes" not in cols:
+            conn.execute(text("DROP INDEX IF EXISTS ix_api_key_key_hash"))
+            conn.execute(text("ALTER TABLE api_key RENAME TO api_key_retired"))
+            log.warning("renamed an old api_key table to api_key_retired")
 
 
 def _add_missing_columns() -> None:
     """create_all never alters an existing table. Add columns introduced after
     a database was first created (there is no migration tool yet)."""
-    wanted = {"send_attempt": [("message_id", "VARCHAR(128)")]}
+    wanted = {
+        "send_attempt": [
+            ("message_id", "VARCHAR(128)"),
+            ("phone_e164", "VARCHAR(20)"),
+            ("contact_name", "VARCHAR(80)"),
+        ],
+        "send_job": [
+            ("api_key_id", "INTEGER"),
+            ("idempotency_key", "VARCHAR(128)"),
+            ("body_hash", "VARCHAR(64)"),
+            ("approved_at", "DATETIME"),
+        ],
+    }
     with engine.begin() as conn:
         for table, cols in wanted.items():
             have = {r[1] for r in conn.execute(text(f"PRAGMA table_info({table})"))}
             for name, ddl in cols:
                 if name not in have:
                     conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"))
+
+
+def _add_unique_indexes() -> None:
+    """One person once per group. If an older database already holds duplicates
+    the index cannot be built; that is logged and no row is deleted."""
+    for name, ddl in (
+        (
+            "ux_contact_group_phone",
+            "CREATE UNIQUE INDEX IF NOT EXISTS ux_contact_group_phone ON contact (group_id, phone_e164)",
+        ),
+        (
+            # The same key twice with one agent key can only ever be one job.
+            "ux_send_job_idempotency",
+            "CREATE UNIQUE INDEX IF NOT EXISTS ux_send_job_idempotency "
+            "ON send_job (api_key_id, idempotency_key) WHERE idempotency_key IS NOT NULL",
+        ),
+    ):
+        try:
+            with engine.begin() as conn:
+                conn.execute(text(ddl))
+        except Exception:  # noqa: BLE001
+            log.warning("%s not created: existing rows break it", name, exc_info=True)
 
 
 def get_session() -> Generator[Session, None, None]:

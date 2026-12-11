@@ -12,16 +12,19 @@ migration.
 
 import logging
 import random
+import threading
 import time
 from datetime import datetime, timezone
 
 from sqlmodel import Session, select
 
+from app import caps
 from app.db import engine
 from app.models import (
     AttemptStatus,
     Contact,
     JobStatus,
+    OptOut,
     SendAttempt,
     SendJob,
 )
@@ -33,6 +36,11 @@ log = logging.getLogger(__name__)
 # A recipient is only failed for "WhatsApp not ready" after waiting this long
 # for it to come back (reconnects usually take a few seconds).
 READY_WAIT_S = 30.0
+
+
+# One job at a time: two jobs sending together would interleave their messages
+# and break the pause between them. Others wait here, still "pending".
+_SEND_LOCK = threading.Lock()
 
 
 def _now() -> datetime:
@@ -51,13 +59,23 @@ def _wait_until_ready(max_wait: float) -> str:
 
 def run_send_job(job_id: int) -> None:
     log.info("send_job %s: started", job_id)
+    with _SEND_LOCK:
+        _run_send_job(job_id)
+
+
+def _is_opted_out(s: Session, phone: str) -> bool:
+    return s.get(OptOut, phone) is not None
+
+
+def _run_send_job(job_id: int) -> None:
     with Session(engine) as s:
         job = s.get(SendJob, job_id)
         if job is None:
             log.warning("send_job %s: not found", job_id)
             return
-        if job.status == JobStatus.cancelled:
-            log.info("send_job %s: cancelled before start", job_id)
+        if job.status not in (JobStatus.pending, JobStatus.scheduled):
+            # cancelled, still waiting for approval, or already finished
+            log.info("send_job %s: not started (status %s)", job_id, job.status)
             return
 
         job.status = JobStatus.running
@@ -66,47 +84,95 @@ def run_send_job(job_id: int) -> None:
         s.commit()
         s.refresh(job)
 
-        contacts = list(
+        # A job made with an API key already holds its recipients, fixed when it
+        # was asked for and approved. A website job takes the group as it is now.
+        pending: list[SendAttempt] = list(
             s.exec(
-                select(Contact)
-                .where(Contact.group_id == job.group_id)
-                .order_by(Contact.created_at)
+                select(SendAttempt)
+                .where(SendAttempt.job_id == job.id, SendAttempt.status == AttemptStatus.pending)
+                .order_by(SendAttempt.id)
             ).all()
         )
-
-        # Persist all attempts as pending up front so the UI can see them.
-        pending: list[SendAttempt] = []
-        for c in contacts:
-            a = SendAttempt(
-                job_id=job.id, contact_id=c.id, status=AttemptStatus.pending
+        if not pending and not s.exec(select(SendAttempt.id).where(SendAttempt.job_id == job.id)).first():
+            contacts = list(
+                s.exec(
+                    select(Contact)
+                    .where(Contact.group_id == job.group_id)
+                    .order_by(Contact.created_at)
+                ).all()
             )
-            s.add(a)
-            pending.append(a)
-        s.commit()
-        for a in pending:
-            s.refresh(a)
+            # Persist all attempts as pending up front so the UI can see them.
+            for c in contacts:
+                a = SendAttempt(
+                    job_id=job.id,
+                    contact_id=c.id,
+                    status=AttemptStatus.pending,
+                    phone_e164=c.phone_e164,
+                    contact_name=c.name,
+                )
+                s.add(a)
+                pending.append(a)
+            s.commit()
+            for a in pending:
+                s.refresh(a)
 
         any_failed = False
         outage = False  # a full wait already ended with WhatsApp still down
         crashed: str | None = None
         try:
-            for attempt, contact in zip(pending, contacts):
+            for attempt in pending:
                 # Honor cancellation between attempts.
                 current = s.get(SendJob, job_id)
                 if current is None or current.status == JobStatus.cancelled:
                     log.info("send_job %s: cancelled mid-flight", job_id)
                     break
+                phone = attempt.phone_e164
+                if not phone:  # an older row: fall back to the contact
+                    c = s.get(Contact, attempt.contact_id)
+                    phone = c.phone_e164 if c else None
+                if not phone:
+                    attempt.status = AttemptStatus.failed
+                    attempt.error = "contact_missing"
+                    any_failed = True
+                    s.add(attempt)
+                    s.commit()
+                    continue
 
                 lo = max(1, job.min_delay_s)
                 hi = max(lo, job.max_delay_s)
                 delay = random.uniform(lo, hi)
                 log.info(
-                    "send_job %s: contact %s delay=%.1fs",
+                    "send_job %s: attempt %s delay=%.1fs",
                     job_id,
-                    contact.id,
+                    attempt.id,
                     delay,
                 )
                 time.sleep(delay)
+
+                # Checked at the last moment, after the pause: the owner may have
+                # cancelled, or added this number to the do-not-message list.
+                current = s.get(SendJob, job_id)
+                s.refresh(current)
+                if current.status == JobStatus.cancelled:
+                    break
+                if _is_opted_out(s, phone):
+                    attempt.status = AttemptStatus.skipped
+                    attempt.error = "opted_out"
+                    s.add(attempt)
+                    s.commit()
+                    continue
+                over = caps.room_for_one_more(s, job.api_key_id, job_id)
+                if over:
+                    for rest in pending:
+                        s.refresh(rest)
+                        if rest.status == AttemptStatus.pending:
+                            rest.status = AttemptStatus.failed
+                            rest.error = over
+                            s.add(rest)
+                    s.commit()
+                    any_failed = True
+                    log.warning("send_job %s: stopped, %s", job_id, over)
+                    break
 
                 # After one full wait with no recovery, don't make every
                 # remaining recipient wait again: fail them fast, but keep
@@ -121,9 +187,7 @@ def run_send_job(job_id: int) -> None:
                     try:
                         # Blocks until WhatsApp accepts or refuses this one
                         # message; "sent" below means accepted, with its id.
-                        attempt.message_id = WaSingleton.send_to(
-                            contact.phone_e164, job.message
-                        )
+                        attempt.message_id = WaSingleton.send_to(phone, job.message)
                         attempt.status = AttemptStatus.sent
                         attempt.sent_at = _now()
                     except Exception as e:  # noqa: BLE001
@@ -155,7 +219,13 @@ def run_send_job(job_id: int) -> None:
         if job is None:
             return
         if job.status == JobStatus.cancelled:
-            pass
+            # Whatever was never sent is not "pending" any more.
+            for a in pending:
+                s.refresh(a)
+                if a.status == AttemptStatus.pending:
+                    a.status = AttemptStatus.skipped
+                    a.error = "cancelled"
+                    s.add(a)
         else:
             job.status = JobStatus.failed if any_failed else JobStatus.completed
         job.finished_at = _now()

@@ -25,7 +25,15 @@ export function useJobs() {
     toast.success("Job cancelled");
   }
 
+  async function decide(id: number, approve: boolean): Promise<void> {
+    await (approve ? jobs.approve(id) : jobs.reject(id));
+    await mutate(LIST_KEY);
+    await mutate(`/api/jobs/${id}`);
+    toast.success(approve ? "Approved. It will send as scheduled." : "Rejected. Nothing was sent.");
+  }
+
   return {
+    decide,
     list: data ?? [],
     isLoading,
     isError: Boolean(error),
@@ -41,7 +49,7 @@ export function useJobDetail(id: number | null) {
   const { data, error, isLoading } = useSWR<SendJobDetail>(key, () => jobs.get(id!), {
     refreshInterval: (latest) => {
       const phase = (latest as SendJobDetail | undefined)?.status;
-      if (phase === "running" || phase === "pending" || phase === "scheduled") return 2000;
+      if (phase === "running" || phase === "pending" || phase === "scheduled" || phase === "awaiting_approval") return 2000;
       return 0;
     },
     revalidateOnFocus: false,

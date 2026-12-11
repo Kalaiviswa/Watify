@@ -48,7 +48,6 @@ Local dev runs fine without `WATIFY_APP_SECRET` (auth endpoints return `503 auth
 ```bash
 # In backend/.env
 WATIFY_APP_SECRET=<64 hex chars from `openssl rand -hex 32`>
-WATIFY_API_KEY=<64 hex chars from `openssl rand -hex 32`>
 WATIFY_SESSION_ENCRYPTION_KEY=<44-char Fernet key>   # optional but recommended
 ```
 Generate the Fernet key with `uv run python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`.
@@ -108,7 +107,7 @@ The paired session lands in `backend/whatsapp.db` (or as an encrypted blob in `a
 `install/install.sh` is a re-runnable one-shot that provisions a public-facing deploy:
 - Apt deps (git, nginx, certbot, build-essential), Node 20, `uv`.
 - Clones the repo to `/var/www/watify`, runs `uv sync` + `npm install && npm run build`.
-- Generates `WATIFY_APP_SECRET`, `WATIFY_API_KEY`, `WATIFY_SESSION_ENCRYPTION_KEY` on fresh install. **Preserves them on re-run.**
+- Generates `WATIFY_APP_SECRET` and `WATIFY_SESSION_ENCRYPTION_KEY` on fresh install. **Preserves them on re-run.**
 - Writes two hardened systemd units (`watify.service` on a unix socket, `watify-frontend.service` on 127.0.0.1:3000).
 - Writes Nginx config with Cloudflare-aware real-IP map, per-IP rate-limit zone on `/api/auth/*`, security headers stack (HSTS, X-Frame-Options, X-Content-Type-Options, Referrer-Policy, Permissions-Policy, COOP, CORP, X-Permitted-Cross-Domain-Policies -- SecurityHeaders.com grade A without CSP).
 - Provisions Let's Encrypt via `certbot --nginx`; auto-renewal cron.

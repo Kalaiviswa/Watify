@@ -21,7 +21,7 @@ from app.identity import fingerprint as app_fingerprint
 from app.identity import is_configured as identity_configured
 from app.limiter import limiter, rate_limit_handler
 from app.logging_setup import configure as configure_logging
-from app.routers import auth, groups, jobs, whatsapp
+from app.routers import auth, groups, jobs, keys, whatsapp, optout
 from app.scheduler import shutdown as scheduler_shutdown
 from app.scheduler import resume as scheduler_resume
 from app.scheduler import start as scheduler_start
@@ -52,6 +52,8 @@ async def lifespan(app: FastAPI):
     except Exception:  # noqa: BLE001 - never block startup on repair
         log.exception("startup job reconciliation failed")
     scheduler_resume()
+    if settings.api_key:
+        log.warning("WATIFY_API_KEY is retired and ignored: create keys on the website's API page")
     # Restore the linked WhatsApp session without a click (in the background,
     # so a slow connect never delays startup).
     threading.Thread(target=WaSingleton.auto_connect, name="wa-auto-connect", daemon=True).start()
@@ -62,7 +64,53 @@ async def lifespan(app: FastAPI):
         log.info("watify stopped")
 
 
-app = FastAPI(title="Watify", version=__version__, lifespan=lifespan)
+_DESCRIPTION = """Manage contact groups and (soon) send WhatsApp messages from code.
+
+**Authentication.** Make a key on the website's API page and send it on every request as
+`X-API-Key: <key>` or `Authorization: Bearer <key>`. Each key has scopes; a route needs the scope
+named in its description. Keys never reach `/api/auth/*`, `/api/keys/*` or any route marked
+browser-only. The full guide is in `docs/API.md`.
+"""
+
+app = FastAPI(
+    title="Watify",
+    version=__version__,
+    description=_DESCRIPTION,
+    lifespan=lifespan,
+    # Under /api so the auth gate protects them too.
+    docs_url="/api/docs",
+    redoc_url=None,
+    openapi_url="/api/openapi.json",
+)
+
+
+def _custom_openapi():
+    if app.openapi_schema:
+        return app.openapi_schema
+    from fastapi.openapi.utils import get_openapi
+
+    schema = get_openapi(title=app.title, version=app.version, description=app.description, routes=app.routes)
+    schema.setdefault("components", {})["securitySchemes"] = {
+        "ApiKey": {"type": "apiKey", "in": "header", "name": "X-API-Key"},
+        "Bearer": {"type": "http", "scheme": "bearer"},
+    }
+    schema["security"] = [{"ApiKey": []}, {"Bearer": []}]
+    for path_item in schema.get("paths", {}).values():
+        for op in path_item.values():
+            if not isinstance(op, dict):
+                continue
+            needed = _scope_by_op.get(op.get("operationId"))
+            if needed:
+                op["description"] = (op.get("description") or "") + f"\n\n**Key scope:** `{needed}`"
+            elif op.get("operationId") in _session_only_ops:
+                op["description"] = (op.get("description") or "") + "\n\n**Browser login only** (not available to keys)."
+    app.openapi_schema = schema
+    return schema
+
+
+_scope_by_op: dict[str, str] = {}
+_session_only_ops: set[str] = set()
+app.openapi = _custom_openapi
 
 # TKT-0015: slowapi rate-limit on send endpoints. Wired here so the
 # limiter sees the FastAPI app early; route decorators in
@@ -134,6 +182,9 @@ async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONR
 
 
 app.include_router(auth.router)
+app.include_router(keys.router)
+app.include_router(optout.router)
+app.include_router(keys.whoami_router)
 app.include_router(groups.router)
 app.include_router(whatsapp.router)
 app.include_router(jobs.router)
@@ -163,3 +214,22 @@ def health() -> dict[str, object]:
         # secret with one curl. The full secret never leaves the box.
         "app_fingerprint": app_fingerprint(),
     }
+
+
+def _index_route_scopes() -> None:
+    from app.scopes import ANY_KEY  # noqa: F401
+
+    for route in app.routes:
+        op_id = getattr(route, "unique_id", None)
+        if not op_id or not str(getattr(route, "path", "")).startswith("/api/"):
+            continue
+        name = None
+        for dep in getattr(route, "dependencies", []):
+            name = getattr(dep.dependency, "required_scope", name)
+        if name and name != "*":
+            _scope_by_op[op_id] = name
+        elif not name and route.path not in ("/api/health",) and not route.path.startswith("/api/auth/"):
+            _session_only_ops.add(op_id)
+
+
+_index_route_scopes()

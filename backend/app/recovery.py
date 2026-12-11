@@ -52,6 +52,23 @@ def reconcile_jobs() -> dict[str, int]:
             out["interrupted"] += 1
             log.warning("job %s was running when the backend stopped; marked failed", job.id)
 
+        # A job an API key asked for and nobody approved in time can no longer be
+        # sent on schedule: it is marked missed, never released late by accident.
+        for job in s.exec(select(SendJob).where(SendJob.status == JobStatus.awaiting_approval)).all():
+            if job.scheduled_at is not None and now - as_utc(job.scheduled_at) > grace:
+                job.status = JobStatus.missed
+                job.finished_at = now
+                s.add(job)
+                for a in s.exec(
+                    select(SendAttempt).where(
+                        SendAttempt.job_id == job.id, SendAttempt.status == AttemptStatus.pending
+                    )
+                ).all():
+                    a.status = AttemptStatus.skipped
+                    a.error = "schedule_passed"
+                    s.add(a)
+                out["missed"] += 1
+
         waiting = s.exec(
             select(SendJob).where(SendJob.status.in_([JobStatus.pending, JobStatus.scheduled]))
         ).all()

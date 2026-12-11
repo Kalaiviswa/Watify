@@ -75,6 +75,14 @@ class Settings(BaseSettings):
     # reminder arriving after the webinar is worse than none).
     missed_job_grace_s: int = Field(default=300, ge=1, le=86400)
 
+    # Sending limits, counted over a rolling 24 hours. The global cap covers every
+    # message Watify sends; the per-key cap covers one API key. Waiting messages
+    # count as used, so a cap cannot be dodged by queueing.
+    daily_cap_global: int = Field(default=100, ge=1, le=100000)
+    daily_cap_per_key: int = Field(default=50, ge=1, le=100000)
+    # Shortest pause between messages a key may ask for (the website is unchanged).
+    key_min_delay_s: int = Field(default=5, ge=1, le=300)
+
     # Reconnect to the saved WhatsApp session when the backend starts, with no
     # QR or pair code. An explicit Disconnect is respected. Set false to
     # require a click on Connect after every restart.
@@ -95,11 +103,9 @@ class Settings(BaseSettings):
     # them across re-installs. Auth endpoints (TKT-0024) require
     # `app_secret` to operate; the boot guard logs a WARN when empty.
     #   - app_secret: signing key for JWT / cookie HMAC / CSRF tokens.
-    #   - api_key:    credential for programmatic clients (a bot): send it as
-    #                 `X-API-Key: <key>` or `Authorization: Bearer <key>`.
-    #                 It reaches the data API but never /api/auth/*. Empty
-    #                 means no key is accepted.
-    # Separate keys so rotating one doesn't invalidate the other.
+    #   - api_key:    RETIRED. Programmatic access now uses named, scoped keys
+    #                 made on the website's API page. A value here is ignored
+    #                 (a warning is logged at startup).
     app_secret: str = ""
     api_key: str = ""
 

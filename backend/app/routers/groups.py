@@ -5,21 +5,27 @@ body `{"error": "group_full", "max": 20}` so the frontend can disable
 its Add Contact UI deterministically.
 """
 
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+import threading
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, func, select
 
 from app.constants import MAX_CONTACTS_PER_GROUP
 from app.db import get_session
-from app.jid import InvalidPhoneError, normalize_phone
+from app.jid import InvalidPhoneError, normalize_phone, redact_phone
 from app.models import Contact, FriendGroup, JobStatus, SendJob
 from app.scheduler import aps_job_id, get_scheduler
+from app.scopes import scope
 from app.schemas import (
     BulkContactsRequest,
     BulkContactsResponse,
     BulkRejectedReason,
     ContactCreate,
     ContactRead,
+    ContactSyncRequest,
+    ContactSyncResponse,
+    ContactUpdate,
     FriendGroupCreate,
     FriendGroupDetail,
     FriendGroupRead,
@@ -27,6 +33,23 @@ from app.schemas import (
 )
 
 router = APIRouter(prefix="/api/groups", tags=["groups"])
+
+# One process, one writer for the check-then-insert paths: without it two
+# parallel adds can both see room in a full group.
+_contacts_lock = threading.Lock()
+
+
+def _principal(request: Request):
+    return getattr(request.state, "principal", None)
+
+
+def _contact_read(c: Contact, request: Request) -> ContactRead:
+    """A key without contacts:read sees a redacted phone number."""
+    p = _principal(request)
+    phone = c.phone_e164 if p is None or p.has("contacts:read") else redact_phone(c.phone_e164)
+    return ContactRead(
+        id=c.id, group_id=c.group_id, name=c.name, phone_e164=phone, created_at=c.created_at
+    )
 
 
 def _get_group_or_404(session: Session, group_id: int) -> FriendGroup:
@@ -41,7 +64,7 @@ def _contact_count(session: Session, group_id: int) -> int:
     return int(session.exec(stmt).one())
 
 
-@router.post("", response_model=FriendGroupRead, status_code=status.HTTP_201_CREATED)
+@router.post("", response_model=FriendGroupRead, status_code=status.HTTP_201_CREATED, dependencies=[Depends(scope("groups:write"))])
 def create_group(
     body: FriendGroupCreate,
     session: Session = Depends(get_session),
@@ -67,9 +90,15 @@ def create_group(
     )
 
 
-@router.get("", response_model=list[FriendGroupRead])
-def list_groups(session: Session = Depends(get_session)) -> list[FriendGroupRead]:
-    groups = session.exec(select(FriendGroup).order_by(FriendGroup.created_at)).all()
+@router.get("", response_model=list[FriendGroupRead], dependencies=[Depends(scope("groups:read"))])
+def list_groups(
+    name: str | None = Query(default=None, description="Only the group with this name (any capitals)"),
+    session: Session = Depends(get_session),
+) -> list[FriendGroupRead]:
+    stmt = select(FriendGroup).order_by(FriendGroup.created_at)
+    if name is not None:
+        stmt = stmt.where(func.lower(FriendGroup.name) == name.strip().lower())
+    groups = session.exec(stmt).all()
     return [
         FriendGroupRead(
             id=g.id,
@@ -81,9 +110,10 @@ def list_groups(session: Session = Depends(get_session)) -> list[FriendGroupRead
     ]
 
 
-@router.get("/{group_id}", response_model=FriendGroupDetail)
+@router.get("/{group_id}", response_model=FriendGroupDetail, dependencies=[Depends(scope("groups:read"))])
 def get_group(
     group_id: int,
+    request: Request,
     session: Session = Depends(get_session),
 ) -> FriendGroupDetail:
     grp = _get_group_or_404(session, group_id)
@@ -94,20 +124,11 @@ def get_group(
         id=grp.id,
         name=grp.name,
         created_at=grp.created_at,
-        contacts=[
-            ContactRead(
-                id=c.id,
-                group_id=c.group_id,
-                name=c.name,
-                phone_e164=c.phone_e164,
-                created_at=c.created_at,
-            )
-            for c in contacts
-        ],
+        contacts=[_contact_read(c, request) for c in contacts],
     )
 
 
-@router.patch("/{group_id}", response_model=FriendGroupRead)
+@router.patch("/{group_id}", response_model=FriendGroupRead, dependencies=[Depends(scope("groups:write"))])
 def update_group(
     group_id: int,
     body: FriendGroupUpdate,
@@ -133,12 +154,28 @@ def update_group(
     )
 
 
-@router.delete("/{group_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete("/{group_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=[Depends(scope("groups:delete"))])
 def delete_group(
     group_id: int,
+    request: Request,
     session: Session = Depends(get_session),
 ) -> Response:
     grp = _get_group_or_404(session, group_id)
+    if _principal(request) is not None:
+        live = session.exec(
+            select(SendJob.id).where(
+                SendJob.group_id == group_id,
+                SendJob.status.in_([JobStatus.pending, JobStatus.scheduled, JobStatus.running]),
+            )
+        ).first()
+        if live is not None:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "error": "group_has_active_jobs",
+                    "detail": "Cancel or wait for this group's pending messages first.",
+                },
+            )
 
     # Cancel any APScheduler entries before the cascade wipes the SendJob rows.
     # APScheduler has its own table with no FK to send_job, so it would not be
@@ -165,11 +202,20 @@ def delete_group(
     "/{group_id}/contacts",
     response_model=ContactRead,
     status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(scope("contacts:write"))],
 )
 def add_contact(
     group_id: int,
     body: ContactCreate,
+    request: Request,
     session: Session = Depends(get_session),
+) -> ContactRead:
+    with _contacts_lock:
+        return _add_contact(group_id, body, request, session)
+
+
+def _add_contact(
+    group_id: int, body: ContactCreate, request: Request, session: Session
 ) -> ContactRead:
     _get_group_or_404(session, group_id)
     count = _contact_count(session, group_id)
@@ -205,24 +251,27 @@ def add_contact(
     session.add(contact)
     session.commit()
     session.refresh(contact)
-    return ContactRead(
-        id=contact.id,
-        group_id=contact.group_id,
-        name=contact.name,
-        phone_e164=contact.phone_e164,
-        created_at=contact.created_at,
-    )
+    return _contact_read(contact, request)
 
 
 @router.post(
     "/{group_id}/contacts/bulk",
     response_model=BulkContactsResponse,
     status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(scope("contacts:write"))],
 )
 def bulk_add_contacts(
     group_id: int,
     body: BulkContactsRequest,
+    request: Request,
     session: Session = Depends(get_session),
+) -> BulkContactsResponse:
+    with _contacts_lock:
+        return _bulk_add_contacts(group_id, body, request, session)
+
+
+def _bulk_add_contacts(
+    group_id: int, body: BulkContactsRequest, request: Request, session: Session
 ) -> BulkContactsResponse:
     _get_group_or_404(session, group_id)
 
@@ -287,16 +336,7 @@ def bulk_add_contacts(
     for c in inserted_models:
         session.refresh(c)
 
-    inserted = [
-        ContactRead(
-            id=c.id,
-            group_id=c.group_id,
-            name=c.name,
-            phone_e164=c.phone_e164,
-            created_at=c.created_at,
-        )
-        for c in inserted_models
-    ]
+    inserted = [_contact_read(c, request) for c in inserted_models]
 
     skipped: list[ContactRead] = []
     for _, name, phone in duplicates:
@@ -306,15 +346,7 @@ def bulk_add_contacts(
             )
         ).first()
         if existing is not None:
-            skipped.append(
-                ContactRead(
-                    id=existing.id,
-                    group_id=existing.group_id,
-                    name=existing.name,
-                    phone_e164=existing.phone_e164,
-                    created_at=existing.created_at,
-                )
-            )
+            skipped.append(_contact_read(existing, request))
 
     return BulkContactsResponse(inserted=inserted, skipped=skipped)
 
@@ -322,6 +354,7 @@ def bulk_add_contacts(
 @router.delete(
     "/{group_id}/contacts/{contact_id}",
     status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[Depends(scope("contacts:write"))],
 )
 def delete_contact(
     group_id: int,
@@ -335,3 +368,150 @@ def delete_contact(
     session.delete(contact)
     session.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.patch(
+    "/{group_id}/contacts/{contact_id}",
+    response_model=ContactRead,
+    dependencies=[Depends(scope("contacts:write"))],
+)
+def update_contact(
+    group_id: int,
+    contact_id: int,
+    body: ContactUpdate,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> ContactRead:
+    """Change a contact's name and/or phone."""
+    with _contacts_lock:
+        _get_group_or_404(session, group_id)
+        contact = session.get(Contact, contact_id)
+        if contact is None or contact.group_id != group_id:
+            raise HTTPException(status_code=404, detail="contact_not_found")
+        if body.name is None and body.phone is None:
+            raise HTTPException(status_code=422, detail="nothing_to_update")
+        if body.name is not None:
+            name = body.name.strip()
+            if not name:
+                raise HTTPException(status_code=422, detail="name_blank")
+            contact.name = name
+        if body.phone is not None:
+            try:
+                phone = normalize_phone(body.phone)
+            except InvalidPhoneError as e:
+                raise HTTPException(status_code=422, detail=str(e))
+            clash = session.exec(
+                select(Contact).where(
+                    Contact.group_id == group_id,
+                    Contact.phone_e164 == phone,
+                    Contact.id != contact_id,
+                )
+            ).first()
+            if clash is not None:
+                raise HTTPException(
+                    status_code=409,
+                    detail={
+                        "error": "duplicate_contact",
+                        "detail": f"{clash.name} already has this number in the group",
+                        "contact_id": clash.id,
+                    },
+                )
+            contact.phone_e164 = phone
+        session.add(contact)
+        session.commit()
+        session.refresh(contact)
+        return _contact_read(contact, request)
+
+
+@router.put(
+    "/{group_id}/contacts",
+    response_model=ContactSyncResponse,
+    dependencies=[Depends(scope("contacts:write"))],
+)
+def sync_contacts(
+    group_id: int,
+    body: ContactSyncRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> ContactSyncResponse:
+    """Make the group match the list you send. Safe to repeat.
+
+    Every row is checked first; if any row is bad nothing changes and the
+    response names the rows. With `remove_missing` the group ends up exactly
+    equal to the list. With `dry_run` nothing is written.
+    """
+    with _contacts_lock:
+        _get_group_or_404(session, group_id)
+
+        wanted: dict[str, str] = {}  # normalised phone -> name (the last one wins)
+        rejected: list[dict] = []
+        for i, row in enumerate(body.contacts):
+            name = row.name.strip()
+            if not name:
+                rejected.append({"index": i, "reason": "name_blank"})
+                continue
+            try:
+                phone = normalize_phone(row.phone)
+            except InvalidPhoneError as e:
+                rejected.append({"index": i, "reason": str(e)})
+                continue
+            wanted[phone] = name
+        if rejected:
+            raise HTTPException(
+                status_code=422, detail={"error": "sync_rejected", "reasons": rejected}
+            )
+
+        existing = {
+            c.phone_e164: c
+            for c in session.exec(select(Contact).where(Contact.group_id == group_id)).all()
+        }
+        kept_others = 0 if body.remove_missing else len([p for p in existing if p not in wanted])
+        final_count = len(wanted) + kept_others
+        if final_count > MAX_CONTACTS_PER_GROUP:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "error": "group_full",
+                    "max": MAX_CONTACTS_PER_GROUP,
+                    "would_have": final_count,
+                },
+            )
+
+        created = updated = unchanged = removed = 0
+        for phone, name in wanted.items():
+            cur = existing.get(phone)
+            if cur is None:
+                created += 1
+                if not body.dry_run:
+                    session.add(Contact(group_id=group_id, name=name, phone_e164=phone))
+            elif cur.name != name:
+                updated += 1
+                if not body.dry_run:
+                    cur.name = name
+                    session.add(cur)
+            else:
+                unchanged += 1
+        if body.remove_missing:
+            for phone, cur in existing.items():
+                if phone not in wanted:
+                    removed += 1
+                    if not body.dry_run:
+                        session.delete(cur)
+        if body.dry_run:
+            session.rollback()
+        else:
+            session.commit()
+
+        contacts = session.exec(
+            select(Contact)
+            .where(Contact.group_id == group_id)
+            .order_by(Contact.created_at, Contact.id)
+        ).all()
+        return ContactSyncResponse(
+            created=created,
+            updated=updated,
+            unchanged=unchanged,
+            removed=removed,
+            dry_run=body.dry_run,
+            contacts=[_contact_read(c, request) for c in contacts],
+        )

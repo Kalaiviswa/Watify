@@ -11,7 +11,7 @@ from typing import Optional
 from apscheduler.jobstores.sqlalchemy import SQLAlchemyJobStore
 from apscheduler.schedulers.background import BackgroundScheduler
 
-from app.db import DATABASE_URL
+from app.db import engine
 
 log = logging.getLogger(__name__)
 
@@ -24,7 +24,7 @@ def get_scheduler() -> BackgroundScheduler:
         _scheduler = BackgroundScheduler(
             jobstores={
                 "default": SQLAlchemyJobStore(
-                    url=DATABASE_URL, tablename="apscheduler_jobs"
+                    engine=engine, tablename="apscheduler_jobs"
                 )
             },
             timezone="UTC",

@@ -8,7 +8,7 @@
 # Cloudflare real-IP map. SQLite only -- no Postgres, Redis, or other
 # datastore.
 #
-# Re-runs are safe. WATIFY_APP_SECRET, WATIFY_API_KEY,
+# Re-runs are safe. WATIFY_APP_SECRET,
 # WATIFY_SESSION_ENCRYPTION_KEY and WATIFY_OWNER_PHONE are preserved
 # from an existing /var/www/watify/backend/.env when present so the
 # user's already-paired WhatsApp session and provisioned admin account
@@ -192,12 +192,10 @@ step "Step 3/9 -- backend .env"
 
 OLD_ENV="$APP_ROOT/backend/.env"
 APP_SECRET=""
-API_KEY=""
 SESSION_KEY=""
 OWNER_PHONE=""
 if [ -f "$OLD_ENV" ]; then
     APP_SECRET=$(awk -F= '/^WATIFY_APP_SECRET=/{sub(/^WATIFY_APP_SECRET=/, ""); print}' "$OLD_ENV" || true)
-    API_KEY=$(awk -F= '/^WATIFY_API_KEY=/{sub(/^WATIFY_API_KEY=/, ""); print}' "$OLD_ENV" || true)
     SESSION_KEY=$(awk -F= '/^WATIFY_SESSION_ENCRYPTION_KEY=/{sub(/^WATIFY_SESSION_ENCRYPTION_KEY=/, ""); print}' "$OLD_ENV" || true)
     OWNER_PHONE=$(awk -F= '/^WATIFY_OWNER_PHONE=/{sub(/^WATIFY_OWNER_PHONE=/, ""); print}' "$OLD_ENV" || true)
 fi
@@ -209,7 +207,6 @@ print(Fernet.generate_key().decode())
 PY
 }
 [ -z "$APP_SECRET" ] && APP_SECRET=$(gen_hex)
-[ -z "$API_KEY" ] && API_KEY=$(gen_hex)
 if [ -z "$SESSION_KEY" ]; then
     # cryptography may not be installed yet; use a tiny venv for the keygen.
     TMP_VENV=$(mktemp -d)
@@ -249,9 +246,9 @@ WATIFY_LOG_FILE=$LOG_DIR/backend.log
 # Session encryption (TKT-0011)
 WATIFY_SESSION_ENCRYPTION_KEY=$SESSION_KEY
 
-# Per-install identity (TKT-0031). Used to sign JWTs and as the API key.
+# Per-install identity (TKT-0031). Used to sign JWTs. API keys for agents are
+# made on the website's API page, not here.
 WATIFY_APP_SECRET=$APP_SECRET
-WATIFY_API_KEY=$API_KEY
 
 # JWT (TKT-0024)
 WATIFY_JWT_ACCESS_MINUTES=15

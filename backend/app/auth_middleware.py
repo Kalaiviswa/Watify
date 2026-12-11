@@ -15,11 +15,12 @@ Decision order:
 4. `settings.app_secret` empty -- fail closed: 503 `auth_not_configured`.
    The data API never runs unauthenticated.
 5. A presented API key (`X-API-Key` or `Authorization: Bearer`), for
-   programmatic clients such as a bot. A correct key authenticates the
-   request; a wrong or empty key is refused with 401 and the cookie is
-   NOT consulted. Keys do not apply under `/api/auth/*`: the admin
-   account (profile, logout, session info) is only reachable with a
-   browser session.
+   programmatic clients such as a bot. A wrong, revoked or expired key is
+   refused with 401 and the cookie is NOT consulted; repeated wrong keys
+   lock the caller's address out (429). A valid key is then checked against
+   the scope the route declares (app/scopes.py): a route with no declared
+   scope is browser-only, so a key gets 403 there. Keys do not apply under
+   `/api/auth/*`. Writes and denials made with a key are audited.
 6. Otherwise a valid `watify_session` cookie whose `rv` still matches
    the user's current refresh secret. Logout and credential changes
    rotate that secret, so earlier access tokens stop working at once.
@@ -39,7 +40,9 @@ from starlette.responses import JSONResponse
 
 from app import auth_repo
 from app.db import engine
-from app.identity import api_key_matches, presented_api_key
+from app import api_keys, key_lockout
+from app.identity import presented_api_key
+from app.scopes import ANY_KEY, route_scope
 from app.jwt_tokens import AuthConfigError, TokenInvalid, decode_access, is_bound_to
 from app.settings import settings
 
@@ -108,10 +111,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
         # it is never silently ignored in favour of a cookie.
         key = presented_api_key(request.headers)
         if key is not None and not path.startswith(_KEY_FORBIDDEN_PREFIX):
-            if api_key_matches(key):
-                return await call_next(request)
-            log.info("AuthMiddleware: rejected api key at %s", path)
-            return _unauthorized("api key invalid")
+            return await self._with_key(request, call_next, key)
 
         # 6. Browser session.
         token = request.cookies.get("watify_session")
@@ -132,3 +132,51 @@ class AuthMiddleware(BaseHTTPMiddleware):
             return _unauthorized("session token invalid or expired")
 
         return await call_next(request)
+
+    async def _with_key(self, request: Request, call_next, key: str):
+        path = request.url.path
+        ip = request.client.host if request.client else "unknown"
+        until = key_lockout.locked_until(ip)
+        if until is not None:
+            return key_lockout.too_many_failures(until)
+
+        principal, reason, row = await run_in_threadpool(api_keys.lookup, key)
+        if principal is None:
+            if reason == "invalid":
+                if key_lockout.record_fail(ip) is not None:
+                    log.warning("AuthMiddleware: %s locked out after repeated wrong api keys", ip)
+            else:
+                await run_in_threadpool(
+                    api_keys.record_audit,
+                    row.id if row else None, row.name if row else "",
+                    request.method, path, None, 401, ip,
+                )
+            log.info("AuthMiddleware: rejected api key (%s) at %s", reason, path)
+            return _unauthorized(f"api key {reason}")
+
+        found, needed = route_scope(request)
+        if found and (needed is None or (needed != ANY_KEY and not principal.has(needed))):
+            await run_in_threadpool(
+                api_keys.record_audit, principal.id, principal.name,
+                request.method, path, needed, 403, ip,
+            )
+            if needed is None:
+                return JSONResponse(
+                    status_code=403,
+                    content={"error": "session_only",
+                             "detail": "this action needs you to be signed in on the website"},
+                )
+            return JSONResponse(
+                status_code=403,
+                content={"error": "insufficient_scope", "scope": needed,
+                         "detail": f"this key does not have the '{needed}' scope"},
+            )
+
+        request.state.principal = principal
+        response = await call_next(request)
+        if request.method not in ("GET", "HEAD"):
+            await run_in_threadpool(
+                api_keys.record_audit, principal.id, principal.name,
+                request.method, path, needed, response.status_code, ip,
+            )
+        return response

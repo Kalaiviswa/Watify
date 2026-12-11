@@ -60,3 +60,34 @@ class BulkRejectedReason(BaseModel):
 class BulkContactsResponse(BaseModel):
     inserted: list[ContactRead]
     skipped: list[ContactRead]
+
+
+class ContactUpdate(BaseModel):
+    """Change a contact. Send only the fields you want to change."""
+
+    name: str | None = Field(default=None, min_length=1, max_length=80)
+    phone: str | None = Field(default=None, min_length=1, max_length=40)
+
+
+class ContactSyncRequest(BaseModel):
+    """Make a group's contacts match this list.
+
+    People are matched by phone number after normalising, so `+91 98765 43210`
+    and `919876543210` are the same person. New numbers are added and a changed
+    name is updated. With `remove_missing`, anyone not listed is removed.
+    Sending the same list twice changes nothing the second time.
+    With `dry_run`, nothing is written and the response says what would change.
+    """
+
+    contacts: list[ContactCreate] = Field(max_length=1000)
+    remove_missing: bool = False
+    dry_run: bool = False
+
+
+class ContactSyncResponse(BaseModel):
+    created: int
+    updated: int
+    unchanged: int
+    removed: int
+    dry_run: bool
+    contacts: list[ContactRead]

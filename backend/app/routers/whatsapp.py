@@ -1,10 +1,11 @@
 """WhatsApp connection + test-send endpoints under /api/wa."""
 
-from fastapi import APIRouter, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field
 
 from app.jid import InvalidPhoneError, normalize_phone, redact_phone
 from app.limiter import limiter
+from app.scopes import scope
 from app.settings import settings
 from app.whatsapp import SendFailed, WaSingleton
 
@@ -68,13 +69,31 @@ def _snapshot_to_dto() -> WaState:
     )
 
 
-@router.get("/state", response_model=WaState)
-def get_state() -> WaState:
-    return _snapshot_to_dto()
+@router.get("/state", response_model=WaState, dependencies=[Depends(scope("wa:read"))])
+def get_state(request: Request) -> WaState:
+    dto = _snapshot_to_dto()
+    if getattr(request.state, "principal", None) is not None:
+        # A QR code or pair code would let whoever holds a key link a device.
+        dto.qr_data_url = None
+        dto.pair_code = None
+    return dto
 
 
-@router.post("/connect", response_model=WaState)
-def connect(body: WaConnectRequest | None = None) -> WaState:
+@router.post("/connect", response_model=WaState, dependencies=[Depends(scope("wa:control"))])
+def connect(request: Request, body: WaConnectRequest | None = None) -> WaState:
+    if getattr(request.state, "principal", None) is not None:
+        # A key may only restore the saved session; linking a new phone is for
+        # the owner on the website.
+        if body is not None and body.phone:
+            raise HTTPException(
+                status_code=422,
+                detail={"error": "phone_not_allowed", "detail": "a key cannot start pairing"},
+            )
+        if not WaSingleton.has_saved_session():
+            raise HTTPException(
+                status_code=409,
+                detail={"error": "no_saved_session", "detail": "link the phone on the website first"},
+            )
     # TKT-0014: when the operator supplies a phone, validate it as
     # E.164 and switch wars into pair-code mode. Empty body keeps the
     # QR flow exactly as before.
@@ -91,7 +110,7 @@ def connect(body: WaConnectRequest | None = None) -> WaState:
     return _snapshot_to_dto()
 
 
-@router.post("/disconnect", response_model=WaState)
+@router.post("/disconnect", response_model=WaState, dependencies=[Depends(scope("wa:control"))])
 def disconnect() -> WaState:
     WaSingleton.disconnect()
     return _snapshot_to_dto()
@@ -116,7 +135,7 @@ def _require_ready() -> None:
         )
 
 
-@router.post("/test/self", response_model=WaSendResult)
+@router.post("/test/self", response_model=WaSendResult, dependencies=[Depends(scope("wa:control"))])
 @limiter.limit(settings.rate_limit_test_self)
 def test_send_self(request: Request, body: WaTestSelfRequest) -> WaSendResult:
     _require_ready()

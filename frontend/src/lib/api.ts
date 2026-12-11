@@ -134,6 +134,40 @@ export type WaSendResult = {
   phone_redacted: string | null;
 };
 
+export type ApiKeyRead = {
+  id: number;
+  name: string;
+  prefix: string;
+  scopes: string[];
+  created_at: string;
+  expires_at: string | null;
+  last_used_at: string | null;
+  revoked_at: string | null;
+};
+export type ApiKeyCreated = ApiKeyRead & { secret: string };
+export type ScopeInfo = { name: string; description: string; available: boolean; default: boolean };
+export type AuditRow = {
+  id: number;
+  ts: string;
+  key_id: number | null;
+  key_name: string;
+  method: string;
+  path: string;
+  scope: string | null;
+  status: number;
+  ip: string;
+};
+
+export const apiKeys = {
+  list: () => api.get<ApiKeyRead[]>("/api/keys"),
+  scopes: () => api.get<ScopeInfo[]>("/api/keys/scopes"),
+  create: (b: { name: string; scopes: string[]; expires_in_days: number | null; password: string }) =>
+    api.post<ApiKeyCreated>("/api/keys", b),
+  rotate: (id: number, password: string) => api.post<ApiKeyCreated>(`/api/keys/${id}/rotate`, { password }),
+  revoke: (id: number) => api.del<void>(`/api/keys/${id}`),
+  audit: () => api.get<AuditRow[]>("/api/audit?limit=50"),
+};
+
 export const wa = {
   state: () => api.get<WaState>("/api/wa/state"),
   // TKT-0014 / TKT-0035: when `phone` is given, wars uses its pair-code
@@ -196,15 +230,16 @@ export const DEFAULT_MIN_DELAY_S = 3;
 export const DEFAULT_MAX_DELAY_S = 30;
 export const MAX_DELAY_S = 300;
 
-export type JobStatus = "pending" | "scheduled" | "running" | "completed" | "failed" | "cancelled" | "missed";
+export type JobStatus = "pending" | "scheduled" | "running" | "completed" | "failed" | "cancelled" | "missed" | "awaiting_approval";
 
-export type AttemptStatus = "pending" | "sent" | "failed";
+export type AttemptStatus = "pending" | "sent" | "failed" | "skipped";
 
 export type JobCounts = {
   total: number;
   pending: number;
   sent: number;
   failed: number;
+  skipped?: number;
 };
 
 export type SendJobRead = {
@@ -220,6 +255,8 @@ export type SendJobRead = {
   max_delay_s: number;
   created_at: string;
   counts: JobCounts;
+  api_key_name?: string | null;
+  approved_at?: string | null;
 };
 
 export type SendAttemptRead = {
@@ -251,4 +288,6 @@ export const jobs = {
   get: (id: number) => api.get<SendJobDetail>(`/api/jobs/${id}`),
   create: (body: SendRequest) => api.post<SendJobRead>("/api/send", body),
   cancel: (id: number) => api.del<void>(`/api/jobs/${id}`),
+  approve: (id: number) => api.post<SendJobRead>(`/api/jobs/${id}/approve`),
+  reject: (id: number) => api.post<SendJobRead>(`/api/jobs/${id}/reject`),
 };

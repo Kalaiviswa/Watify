@@ -5,6 +5,11 @@ export function friendlyError(raw: string | null | undefined): string {
   if (!raw) return "";
   const e = raw.trim();
   const l = e.toLowerCase();
+  if (l === "opted_out") return "This number is on the do-not-message list, so it was skipped.";
+  if (l === "rejected") return "You rejected this send. Nothing was sent.";
+  if (l === "cancelled") return "The job was cancelled before this message went out.";
+  if (l === "schedule_passed") return "The scheduled time passed before it was approved. Nothing was sent.";
+  if (l.startsWith("daily_cap")) return "The 24-hour sending limit was reached, so this was not sent.";
   if (l.startsWith("send_timeout"))
     return "WhatsApp did not answer in time. The message may still arrive, so check before sending it again.";
   if (l.startsWith("wa_not_ready"))

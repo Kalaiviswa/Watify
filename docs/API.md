@@ -1,0 +1,187 @@
+# Watify API guide
+
+Everything on the Groups page can be done from code: create, rename and delete groups, add, change, remove
+and sync contacts, and ask Watify to send a message. **A message sent through a key is never sent on its
+own: it waits until you approve it on the website** (section 4).
+
+- **Base URL:** `http://localhost:8000` (the backend; the website is on port 3000).
+- **Format:** JSON in and out. Times are UTC and end in `Z`.
+- **Try it:** sign in to the website, then open `http://localhost:8000/api/docs`.
+
+## 1. Keys
+
+Open **API** in the website menu, name the key (for example `Grok bot`), tick what it may do, choose when it
+expires, enter your password and press **Create key**. The key is shown **once**. Watify keeps only a
+fingerprint, so a lost key cannot be recovered; use **Replace** to get a new one.
+
+- Make one key per agent. **Revoke** switches one off immediately. **Replace** issues a new key with the same name and permissions and revokes the old one.
+- A new key defaults to read-only permissions (`groups:read`, `jobs:read`, `wa:read`). Tick the rest on purpose.
+- Keys expire after 90 days unless you choose otherwise.
+- Every change made with a key, and every refused request, is listed under **Recent activity** on the API page.
+- The old `WATIFY_API_KEY` in `.env` is **retired** and no longer works.
+
+Send the key on every request, in a header (never in the body or the address):
+
+```
+X-API-Key: wfy_...
+Authorization: Bearer wfy_...
+```
+
+```bash
+export WATIFY=http://localhost:8000
+export KEY=wfy_your_key_here
+curl -s $WATIFY/api/whoami -H "X-API-Key: $KEY"
+```
+
+### What a key can never do
+
+These need you signed in on the website, and a key gets `403 session_only`: manage keys or read the audit
+log, change your account, send a test to any number, and unlink WhatsApp. A key also cannot start pairing a
+phone and never sees the QR code or pair code.
+
+### Permissions (scopes)
+
+| Scope | Allows |
+|---|---|
+| `groups:read` | List and view groups. Phone numbers are shown hidden (`91XXXXXX3210`) unless the key also has `contacts:read`. |
+| `contacts:read` | See full phone numbers. |
+| `groups:write` | Create and rename groups. |
+| `groups:delete` | Delete groups. A key cannot delete a group that still has waiting messages (`409 group_has_active_jobs`). |
+| `contacts:write` | Add, bulk-add, change, remove and sync contacts. |
+| `jobs:read` | List jobs and see per-recipient results. |
+| `jobs:cancel` | Cancel jobs **created by the same key** (`403 not_your_job` otherwise). |
+| `wa:read` | See the WhatsApp state. |
+| `wa:control` | Reconnect the saved session, disconnect, send a test message to yourself. |
+| `send:create` | Ask to send or schedule a message to a group. It is held until you approve it on the website. |
+| `optout:write` | Add a number to the do-not-message list. |
+
+A request without the needed scope gets `403 insufficient_scope` and the scope's name.
+
+## 2. Endpoints
+
+| Method and path | Scope | What it does |
+|---|---|---|
+| `GET /api/health` | none | Is the backend up. |
+| `GET /api/whoami` | any key | Which key this is and its scopes and expiry. |
+| `GET /api/groups` | groups:read | List groups. `?name=Bootcamp Jan` finds one by name (capitals ignored); returns a list, empty if none. |
+| `POST /api/groups` | groups:write | `{"name": "Bootcamp Jan"}` returns 201, or `409 group_name_taken`. |
+| `GET /api/groups/{id}` | groups:read | A group with its contacts. |
+| `PATCH /api/groups/{id}` | groups:write | `{"name": "..."}` renames. |
+| `DELETE /api/groups/{id}` | groups:delete | Deletes the group and its contacts. 204. |
+| `POST /api/groups/{id}/contacts` | contacts:write | `{"name": "Asha", "phone": "+919876543210"}`. `409 duplicate_contact` if the number is already in the group. |
+| `POST /api/groups/{id}/contacts/bulk` | contacts:write | `{"contacts": [...]}` up to 20; skips numbers already there. |
+| `PATCH /api/groups/{id}/contacts/{cid}` | contacts:write | Change `name` and/or `phone`. |
+| `DELETE /api/groups/{id}/contacts/{cid}` | contacts:write | Remove one contact. 204. |
+| `PUT /api/groups/{id}/contacts` | contacts:write | **Sync**: make the group equal a list (section 3). |
+| `POST /api/send` | send:create | Ask to send a message (section 4). Needs an `Idempotency-Key` header. |
+| `GET /api/jobs` | jobs:read | Recent jobs, newest first. Filters: `?status=awaiting_approval`, `?group_id=1`, `?limit=50`, `?before=<job id>`. |
+| `GET /api/jobs/{id}` | jobs:read | One job with each recipient's result. |
+| `DELETE /api/jobs/{id}` | jobs:cancel | Cancel a job created by this key that has not finished (held, scheduled or running). |
+| `POST /api/jobs/{id}/approve`, `/reject` | website only | The owner's decision on a held job. A key gets `403 session_only`. |
+| `GET /api/optout` | groups:read | The do-not-message list. |
+| `POST /api/optout` | optout:write | `{"phone": "+919876543210", "note": "asked to stop"}`. Adding twice is harmless. |
+| `DELETE /api/optout/{phone}` | website only | Only the owner can take a number off the list. |
+| `GET /api/wa/state` | wa:read | `{"state": "ready", "session_saved": true, ...}` |
+| `POST /api/wa/connect` | wa:control | Reconnect the saved session. A key cannot send a `phone`; with no saved session: `409 no_saved_session`. |
+| `POST /api/wa/disconnect` | wa:control | Disconnect (stays off after a restart until reconnected). |
+| `POST /api/wa/test/self` | wa:control | Send a test message to your own number. |
+
+### Phone numbers
+
+Always include the country code: `+919876543210`, `91 98765 43210` and `+91-98765-43210` are the same person.
+A bare 10-digit number is refused with `422` unless the server has `WATIFY_DEFAULT_COUNTRY_CODE` set.
+A group holds at most 20 contacts by default (`WATIFY_GROUP_MAX_CONTACTS`); going over is `409 group_full`.
+
+## 3. Sync a whole list (recommended)
+
+`PUT /api/groups/{id}/contacts` makes the group equal the list you send. It is **safe to repeat**.
+
+```bash
+curl -s -X PUT $WATIFY/api/groups/1/contacts -H "X-API-Key: $KEY" -H "Content-Type: application/json" -d '{
+  "contacts": [
+    {"name": "Asha", "phone": "+91 98765 43210"},
+    {"name": "Ravi", "phone": "+14155552671"}
+  ],
+  "remove_missing": true,
+  "dry_run": false
+}'
+```
+
+```json
+{"created": 1, "updated": 0, "unchanged": 1, "removed": 0, "dry_run": false, "contacts": [ ... ]}
+```
+
+- People are matched by phone number after cleaning. A new number is added; a changed name is updated.
+- `remove_missing` (default `false`): remove anyone in the group who is not in your list.
+- `dry_run` (default `false`): report what would change and write nothing. Use it to check before a destructive sync.
+- Every row is checked first. If any row is bad, **nothing changes** and you get `422 sync_rejected` listing the rows.
+
+Typical agent flow: `GET /api/groups?name=...`, create the group if the list is empty, then sync.
+
+## 4. Sending with a key
+
+```bash
+curl -s -X POST $WATIFY/api/send -H "X-API-Key: $KEY" -H "Idempotency-Key: bootcamp-jan-2026-reminder-1" \
+  -H "Content-Type: application/json" -d '{
+  "group_id": 1,
+  "message": "Bootcamp starts Monday 7 pm. Reply STOP to opt out.",
+  "schedule": "now",
+  "min_delay_s": 5, "max_delay_s": 10
+}'
+```
+
+The answer is `201` with `"status": "awaiting_approval"`. **Nothing has been sent.** The job shows on the
+website's History page with the key's name, the message and the people; you press **approve** or **reject**.
+Approve sends it (now, or at its scheduled time); reject sends nothing.
+
+- **Who gets it is fixed when it is asked for.** People added to or removed from the group afterwards do not change an approved send.
+- **`Idempotency-Key` is required** (8 to 128 letters, digits or `. _ : -`). If a request times out, repeat it with the same key and body: you get the same job back (`200`, header `Idempotent-Replay: true`), never a second one. Reusing a key with a different message is `409 idempotency_conflict`. Make a new key for each new message.
+- **Pauses.** A key must leave at least 5 seconds between messages (`422 delay_too_short`). If you leave the delays out, 5 and 10 seconds are used.
+- **Limits.** In any 24 hours: 100 messages in total and 50 per key (`WATIFY_DAILY_CAP_GLOBAL`, `WATIFY_DAILY_CAP_PER_KEY`). Messages still waiting count as used, so queueing cannot get around it. Over the limit is `429 daily_cap`, with `limit`, `used`, `requested` and which limit (`"this key"` or `"all messages"`).
+- **Do-not-message list.** Numbers on it are skipped (recipient status `skipped`, error `opted_out`), checked just before each message, so a number added while a job runs is still honoured. This applies to every send, including the website's.
+- **One job at a time.** Jobs never send together; later ones wait their turn.
+- **Not approved in time.** A held job with a schedule whose time passes before you approve it is `missed` and never sent late.
+- **Cancel.** A key can cancel its own job with `DELETE /api/jobs/{id}`; recipients not yet messaged become `skipped`.
+- Poll `GET /api/jobs/{id}`: status `awaiting_approval`, `scheduled` or `pending`, `running`, then `completed` or `failed`. `counts` gives `sent` (accepted by WhatsApp, not proof of delivery), `failed` and `skipped`.
+
+Suggested rollout: keep using approval for a couple of weeks and watch the History page before trusting an agent more.
+
+## 5. Errors
+
+Errors look like `{"error": "group_full", "max": 20}` or `{"detail": "group_not_found"}`.
+
+| Status | Meaning |
+|---|---|
+| 401 | Missing, wrong, revoked or expired key. |
+| 403 | The key lacks the scope (`insufficient_scope`), or the action is for the website only (`session_only`). |
+| 404 | No such group, contact or job. |
+| 400 | Missing or malformed `Idempotency-Key`. |
+| 409 | `group_full`, `group_name_taken`, `duplicate_contact`, `group_has_active_jobs`, `no_saved_session`, `idempotency_conflict`, `not_awaiting_approval`. |
+| 422 | Invalid input: phone without a country code, blank name, bad row in a sync. |
+| 429 | `daily_cap` (section 4). Also: ten wrong keys within 10 minutes from one address locks that address out of key requests for 15 minutes (`Retry-After` says how long), even for a correct key. Your website login is not affected. |
+
+## 6. Reconnecting after a restart
+
+Link the phone once on the website (**Connect**). After a restart Watify reconnects by itself, with no new QR
+code. Pressing Disconnect (website or API) is remembered, and Watify stays offline until you connect again.
+`WATIFY_WA_AUTO_CONNECT=false` turns this off.
+
+## 7. Python example
+
+```python
+import os, requests
+
+S = requests.Session()
+S.headers["X-API-Key"] = os.environ["KEY"]
+BASE = "http://localhost:8000"
+
+def ensure_group(name, people):
+    found = S.get(f"{BASE}/api/groups", params={"name": name}).json()
+    gid = found[0]["id"] if found else S.post(f"{BASE}/api/groups", json={"name": name}).json()["id"]
+    r = S.put(f"{BASE}/api/groups/{gid}/contacts", json={"contacts": people, "remove_missing": True})
+    r.raise_for_status()
+    return gid, r.json()
+
+gid, result = ensure_group("Bootcamp Jan", [{"name": "Asha", "phone": "+919876543210"}])
+print(result["created"], "added")
+```

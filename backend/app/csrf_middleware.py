@@ -22,9 +22,11 @@ Bypass matrix:
    before any session exists; they cannot rely on `X-Requested-With`
    for first-load UX, and the frontend wraps both through `apiFetch`
    which sets the header anyway.
-4. A correct API key (`X-API-Key` / `Authorization: Bearer`) outside
-   `/api/auth/` -- programmatic clients send no browser cookie, so
-   there is nothing to forge.
+4. Any request presenting an API key outside `/api/auth/` -- programmatic
+   clients send no browser cookie, so there is nothing to forge. The key is
+   NOT judged here: the auth layer refuses a wrong key with 401, and does the
+   lockout counting. (Judging it here would answer 403 to a wrong key and 200
+   to a right one, which tells a guesser which keys are valid.)
 
 Anything else: require the header OR a matching Origin.
 """
@@ -37,7 +39,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
-from app.identity import api_key_matches, presented_api_key
+from app.identity import presented_api_key
 from app.settings import settings
 
 log = logging.getLogger(__name__)
@@ -64,12 +66,9 @@ class CSRFMiddleware(BaseHTTPMiddleware):
         if path in _ALLOWLIST:
             return await call_next(request)
 
-        # A request authenticated by a correct API key carries no browser
-        # cookie, so there is nothing for a forged page to ride on. A wrong
-        # key does not earn this exemption; it falls through to the normal
-        # check below (and AuthMiddleware then refuses it).
-        key = presented_api_key(request.headers)
-        if key is not None and not path.startswith("/api/auth/") and api_key_matches(key):
+        # A request carrying an API key has no browser cookie to forge; the
+        # auth layer decides whether the key is right (see module docstring).
+        if presented_api_key(request.headers) is not None and not path.startswith("/api/auth/"):
             return await call_next(request)
 
         xrw = request.headers.get("x-requested-with")

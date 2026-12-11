@@ -6,8 +6,9 @@ import StatusBadge from "@/components/StatusBadge";
 import { useJobDetail } from "@/hooks/useJobs";
 import type { JobStatus, SendJobRead } from "@/lib/api";
 import { friendlyError } from "@/lib/friendlyError";
+import { toast } from "@/components/Toaster";
 
-const ACTIVE: JobStatus[] = ["pending", "scheduled", "running"];
+const ACTIVE: JobStatus[] = ["pending", "scheduled", "running", "awaiting_approval"];
 
 function fmt(d: string | null): string {
   if (!d) return "-";
@@ -21,10 +22,24 @@ function fmt(d: string | null): string {
 export default function JobRow({
   job,
   onCancel,
+  onDecide,
 }: {
   job: SendJobRead;
   onCancel: (id: number) => Promise<void>;
+  onDecide?: (id: number, approve: boolean) => Promise<void>;
 }) {
+  const [deciding, setDeciding] = useState(false);
+  const decide = async (approve: boolean) => {
+    if (!onDecide) return;
+    setDeciding(true);
+    try {
+      await onDecide(job.id, approve);
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Could not do that");
+    } finally {
+      setDeciding(false);
+    }
+  };
   const [open, setOpen] = useState(false);
   const [confirmCancel, setConfirmCancel] = useState(false);
   const [cancelling, setCancelling] = useState(false);
@@ -52,7 +67,15 @@ export default function JobRow({
         <td className="px-3 py-2 align-top">{job.group_name}</td>
         <td className="px-3 py-2 align-top">
           <div className="text-sm">{job.message_preview}</div>
-          <div className="text-xs text-zinc-500 mt-0.5">{when}</div>
+          <div className="text-xs text-zinc-500 mt-0.5">
+            {when}
+            {job.api_key_name ? ` · asked for by key "${job.api_key_name}"` : ""}
+          </div>
+          {job.status === "awaiting_approval" && (
+            <div className="mt-1 text-xs text-violet-700 dark:text-violet-300">
+              Waiting for you: {job.counts.total} people{job.scheduled_at ? `, to go ${fmt(job.scheduled_at)}` : ", to go as soon as you approve"}. Open details to check the message and the people.
+            </div>
+          )}
         </td>
         <td className="px-3 py-2 align-top">
           <StatusBadge status={job.status} />
@@ -76,7 +99,27 @@ export default function JobRow({
           >
             {open ? "hide" : "details"}
           </button>
-          {canCancel && (
+          {job.status === "awaiting_approval" && onDecide && (
+            <>
+              <button
+                type="button"
+                disabled={deciding}
+                onClick={() => decide(true)}
+                className="text-xs font-medium text-emerald-700 hover:underline mr-3 disabled:opacity-50"
+              >
+                approve
+              </button>
+              <button
+                type="button"
+                disabled={deciding}
+                onClick={() => decide(false)}
+                className="text-xs font-medium text-rose-600 hover:underline mr-3 disabled:opacity-50"
+              >
+                reject
+              </button>
+            </>
+          )}
+          {canCancel && job.status !== "awaiting_approval" && (
             <button
               type="button"
               onClick={() => setConfirmCancel(true)}

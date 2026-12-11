@@ -153,7 +153,7 @@ def rec(cid, tier, desc, ok, actual):
 
 
 def counts(r):
-    c = {"sent": 0, "failed": 0, "pending": 0}
+    c = {"sent": 0, "failed": 0, "pending": 0, "skipped": 0}
     for a in r["attempts"]:
         c[a["status"]] += 1
     return c
@@ -256,6 +256,70 @@ try:
     rec("DS-13", "M", "the 'send test to my own number' path still works (regression)", SELF_LOG == ["ping"], str(SELF_LOG))
 except Exception as e:  # noqa: BLE001
     rec("DS-13", "M", "the 'send test to my own number' path still works (regression)", False, repr(e))
+
+
+# 11. phase 2: do-not-message list, fixed audience, daily cap
+from app.models import OptOut, AttemptStatus
+from app.settings import settings as _settings
+
+
+def _optout_first():
+    with Session(db.engine) as s2:
+        s2.add(OptOut(phone_e164=f"9190000{_n[0]:02d}000"))
+        s2.commit()
+
+
+r = run_job([("A", "ok"), ("B", "ok"), ("C", "ok")], patch=_optout_first)
+c = counts(r)
+rec("P2-01", "M", "a number on the do-not-message list is skipped, never sent", c["skipped"] == 1 and c["sent"] == 2 and r["attempts"][0]["status"] == "skipped" and r["attempts"][0]["error"] == "opted_out" and len(SENT_LOG) == 2, f"{c}")
+
+# fixed audience: attempts already hold their phones; a later group change is ignored
+_n[0] += 1
+BEHAVIOUR.clear(); SENT_LOG.clear()
+with Session(db.engine) as s2:
+    g = FriendGroup(name=f"snap{_n[0]}"); s2.add(g); s2.commit(); s2.refresh(g)
+    cs = []
+    for i in range(2):
+        c_ = Contact(group_id=g.id, name=f"S{i}", phone_e164=f"9191111{_n[0]:02d}{i:03d}"); s2.add(c_); cs.append(c_)
+    s2.commit()
+    for c_ in cs: s2.refresh(c_)
+    j = SendJob(group_id=g.id, message="held", min_delay_s=1, max_delay_s=1, status=JobStatus.pending); s2.add(j); s2.commit(); s2.refresh(j)
+    for c_ in cs:
+        s2.add(SendAttempt(job_id=j.id, contact_id=c_.id, status=AttemptStatus.pending, phone_e164=c_.phone_e164, contact_name=c_.name))
+    keep = [c_.phone_e164 for c_ in cs]
+    s2.commit()
+    # after approval the group changes: one contact removed, one new person added
+    s2.delete(s2.get(Contact, cs[1].id)); s2.add(Contact(group_id=g.id, name="New", phone_e164="919222222222")); s2.commit()
+    jid2 = j.id
+for p_ in keep: BEHAVIOUR[p_] = "ok"
+BEHAVIOUR["919222222222"] = "ok"
+sender.run_send_job(jid2)
+with Session(db.engine) as s2:
+    done = [a.status.value for a in s2.exec(select(SendAttempt).where(SendAttempt.job_id == jid2)).all()]
+rec("P2-02", "M", "an approved job messages the fixed audience, not the changed group", sorted(p for p, _ in SENT_LOG) == sorted(keep) and "919222222222" not in [p for p, _ in SENT_LOG] and done.count("sent") == 2, f"{SENT_LOG} {done}")
+
+# cap: if the total outgrows the cap after a job was accepted, it stops before sending
+def _cap_two():
+    with Session(db.engine) as s2:
+        used_now = caps_used(s2)
+    _settings.daily_cap_global = used_now - 2  # others filled the cap after this job was accepted
+
+from app import caps as _caps
+caps_used = _caps.used
+_old_cap = _settings.daily_cap_global
+r = run_job([("A", "ok"), ("B", "ok"), ("C", "ok"), ("D", "ok")], patch=_cap_two)
+_settings.daily_cap_global = _old_cap
+c = counts(r)
+rec("P2-03", "M", "when the daily cap is exceeded the job stops: every recipient failed daily_cap, nothing sent", c["sent"] == 0 and c["failed"] == 4 and all((a["error"] or "").startswith("daily_cap") for a in r["attempts"]) and len(SENT_LOG) == 0, f"{c}")
+
+# a cancelled job leaves nothing 'pending'
+def _cancel_early(jid):
+    time.sleep(0.4)
+    with Session(db.engine) as s2:
+        j_ = s2.get(SendJob, jid); j_.status = JobStatus.cancelled; s2.add(j_); s2.commit()
+r = run_job([("A", "ok"), ("B", "ok"), ("C", "ok")], delay=1, during=_cancel_early)
+c = counts(r)
+rec("P2-04", "S", "after a cancel no recipient is left pending", r["job_status"] == "cancelled" and c["pending"] == 0 and c["sent"] + c["skipped"] + c["failed"] == 3, f"{c}")
 
 W = {"M": 3, "S": 2, "C": 1}
 got = sum(W[x["tier"]] for x in results if x["result"] == "PASS")

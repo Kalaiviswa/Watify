@@ -54,7 +54,7 @@ assert r["status"] == 201, r
 ck = cookies(r["setc"])
 
 # ================================================================ G: agent integration
-oa = call("GET", "/openapi.json", xrw=False)["json"]
+oa = call("GET", "/api/openapi.json", ck=ck)["json"]
 paths = oa["paths"]
 ops = [(m.upper(), p) for p, v in paths.items() for m in v if m in ("get", "post", "put", "patch", "delete")]
 rec("G-01", "agent", "R-G1 a bot can authenticate without a browser login", "X-API-Key header accepted",

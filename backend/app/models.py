@@ -17,12 +17,16 @@ class JobStatus(str, Enum):
     cancelled = "cancelled"
     # Was due while the backend was down, later than the allowed lateness.
     missed = "missed"
+    # Created with an API key; waits for the owner to approve it on the website.
+    awaiting_approval = "awaiting_approval"
 
 
 class AttemptStatus(str, Enum):
     pending = "pending"
     sent = "sent"
     failed = "failed"
+    # Deliberately not sent: opted out, rejected or cancelled before it was due.
+    skipped = "skipped"
 
 
 class FriendGroup(SQLModel, table=True):
@@ -67,6 +71,12 @@ class SendJob(SQLModel, table=True):
     min_delay_s: int = Field(default=3, ge=1, le=300)
     max_delay_s: int = Field(default=30, ge=1, le=300)
     created_at: datetime = Field(default_factory=_now)
+    # The API key that created this job (None: created from the website).
+    api_key_id: int | None = Field(default=None, index=True)
+    # A retry with the same key and body returns this job instead of making another.
+    idempotency_key: str | None = Field(default=None, max_length=128)
+    body_hash: str | None = Field(default=None, max_length=64)
+    approved_at: datetime | None = None
 
     group: FriendGroup | None = Relationship(back_populates="jobs")
     attempts: list["SendAttempt"] = Relationship(
@@ -86,6 +96,10 @@ class SendAttempt(SQLModel, table=True):
     error: str | None = Field(default=None, max_length=512)
     # Id WhatsApp issued when it accepted the message. Acceptance, not delivery.
     message_id: str | None = Field(default=None, max_length=128)
+    # Who this message goes to, copied when the attempt is made so a later
+    # change to the group cannot change an approved send.
+    phone_e164: str | None = Field(default=None, max_length=20)
+    contact_name: str | None = Field(default=None, max_length=80)
 
     job: SendJob | None = Relationship(back_populates="attempts")
 
@@ -138,3 +152,51 @@ class AppSetting(SQLModel, table=True):
 
     key: str = Field(primary_key=True, max_length=64)
     value: str = Field(max_length=512)
+
+
+class ApiKey(SQLModel, table=True):
+    """A programmatic access key for an agent or script.
+
+    Only the SHA-256 of the secret is stored: a leaked database yields no
+    working keys, and the secret cannot be shown again after creation.
+    """
+
+    __tablename__ = "api_key"
+
+    id: int | None = Field(default=None, primary_key=True)
+    name: str = Field(min_length=1, max_length=80)
+    prefix: str = Field(max_length=16)  # first characters, to recognise a key
+    key_hash: str = Field(index=True, unique=True, max_length=64)
+    scopes: str = Field(default="", max_length=600)  # comma separated
+    lifetime_days: int | None = None  # None: never expires (kept for rotation)
+    created_at: datetime = Field(default_factory=_now)
+    expires_at: datetime | None = None
+    revoked_at: datetime | None = None
+    last_used_at: datetime | None = None
+
+
+class ApiAudit(SQLModel, table=True):
+    """One row per write made with a key, and per denied request."""
+
+    __tablename__ = "api_audit"
+
+    id: int | None = Field(default=None, primary_key=True)
+    ts: datetime = Field(default_factory=_now, index=True)
+    key_id: int | None = Field(default=None, index=True)
+    key_name: str = Field(default="", max_length=80)
+    method: str = Field(max_length=10)
+    path: str = Field(max_length=300)
+    scope: str | None = Field(default=None, max_length=40)
+    status: int
+    ip: str = Field(default="", max_length=64)
+
+
+class OptOut(SQLModel, table=True):
+    """A number that must never be messaged. Checked before every message."""
+
+    __tablename__ = "opt_out"
+
+    phone_e164: str = Field(primary_key=True, max_length=20)
+    created_at: datetime = Field(default_factory=_now)
+    source: str = Field(default="owner", max_length=40)  # owner, or the key's name
+    note: str = Field(default="", max_length=200)

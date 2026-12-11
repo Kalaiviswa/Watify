@@ -15,7 +15,7 @@ export default function HistoryPage() {
 }
 
 function HistoryInner() {
-  const { list, isLoading, cancelJob } = useJobs();
+  const { list, isLoading, cancelJob, decide } = useJobs();
 
   return (
     <div className="space-y-5">
@@ -65,7 +65,7 @@ function HistoryInner() {
             </thead>
             <tbody>
               {list.map((j) => (
-                <JobRow key={j.id} job={j} onCancel={cancelJob} />
+                <JobRow key={j.id} job={j} onCancel={cancelJob} onDecide={decide} />
               ))}
             </tbody>
           </table>
