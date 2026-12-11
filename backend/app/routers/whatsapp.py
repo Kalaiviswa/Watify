@@ -24,6 +24,14 @@ class WaState(BaseModel):
     # True when a linked device is saved: Watify reconnects by itself after a
     # restart, with no QR or pair code.
     session_saved: bool = False
+    # Connection health. link_lost is true while the link dropped when nobody
+    # asked it to and has not come back. problem_code is "link_lost" or
+    # "relink_needed" (the phone removed this device: scan a new QR);
+    # problem is the sentence to show.
+    link_lost: bool = False
+    lost_since: str | None = None
+    problem_code: str | None = None
+    problem: str | None = None
 
 
 class WaConnectRequest(BaseModel):
@@ -52,6 +60,12 @@ class WaSendResult(BaseModel):
     phone_redacted: str | None = None
 
 
+PROBLEMS = {
+    "link_lost": "WhatsApp disconnected unexpectedly. Watify is trying to reconnect; messages due now will fail until it is back.",
+    "relink_needed": "WhatsApp unlinked this device (it was removed on the phone, or the session expired). Scan a new QR code on the Connect page; messages will fail until you do.",
+}
+
+
 def _snapshot_to_dto() -> WaState:
     snap = WaSingleton.snapshot()
     # TKT-0005: surface owner_phone in redacted form so it can be
@@ -66,6 +80,10 @@ def _snapshot_to_dto() -> WaState:
         last_error=snap.last_error,
         last_event_at=snap.last_event_at,
         session_saved=WaSingleton.has_saved_session(),
+        link_lost=snap.problem_code is not None,
+        lost_since=snap.lost_at,
+        problem_code=snap.problem_code,
+        problem=PROBLEMS.get(snap.problem_code or ""),
     )
 
 
@@ -146,11 +164,13 @@ def test_send_self(request: Request, body: WaTestSelfRequest) -> WaSendResult:
 @router.post("/test/to", response_model=WaSendResult)
 @limiter.limit(settings.rate_limit_test_to)
 def test_send_to(request: Request, body: WaTestToRequest) -> WaSendResult:
-    _require_ready()
+    # A bad number is the caller's mistake whatever the link is doing, so say
+    # so first; only then talk about the connection.
     try:
         phone = normalize_phone(body.phone)
     except InvalidPhoneError as e:
         raise HTTPException(status_code=422, detail=str(e))
+    _require_ready()
     try:
         WaSingleton.send_to(phone, body.text)
     except SendFailed as e:

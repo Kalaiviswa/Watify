@@ -82,7 +82,7 @@ A request without the needed scope gets `403 insufficient_scope` and the scope's
 | `GET /api/optout` | groups:read | The do-not-message list. |
 | `POST /api/optout` | optout:write | `{"phone": "+919876543210", "note": "asked to stop"}`. Adding twice is harmless. |
 | `DELETE /api/optout/{phone}` | website only | Only the owner can take a number off the list. |
-| `GET /api/wa/state` | wa:read | `{"state": "ready", "session_saved": true, ...}` |
+| `GET /api/wa/state` | wa:read | `{"state": "ready", "session_saved": true, "link_lost": false, "problem_code": null, ...}`. When the link drops unexpectedly `link_lost` is true with `lost_since`, and `problem_code` is `link_lost` (Watify is retrying) or `relink_needed` (the phone removed the device; the owner must scan a new QR). `problem` is a sentence for people. |
 | `POST /api/wa/connect` | wa:control | Reconnect the saved session. A key cannot send a `phone`; with no saved session: `409 no_saved_session`. |
 | `POST /api/wa/disconnect` | wa:control | Disconnect (stays off after a restart until reconnected). |
 | `POST /api/wa/test/self` | wa:control | Send a test message to your own number. |
@@ -183,7 +183,17 @@ The `detail` of a `401` says why: `api key invalid`, `api key revoked` or `api k
 | 422 | Invalid input: a phone without a country code (the sentence is in `error`), `group_has_no_contacts`, `schedule_invalid`, `schedule_in_past`, `delay_too_short`, `phone_not_allowed` (a key may not start pairing), `sync_rejected`, or a missing or too-long field (FastAPI's format). |
 | 429 | `daily_cap` (section 4); more than 5 send requests a minute (wait and retry); or ten wrong keys within 10 minutes from one address locks that address out of key requests for 15 minutes (`too_many_failed_keys`; the `Retry-After` header says how long), even for a correct key. The send limit answer (`rate_limited`) gives `retry_after` in seconds. Your website login is not affected. |
 
-## 6. Reconnecting after a restart
+## 6. Connection problems and reconnecting
+
+If WhatsApp drops while Watify runs, Watify notices (by the disconnect event, or by checking every
+`WATIFY_WA_PROBE_S` seconds), shows a banner on every page, and reconnects after 5, 15, 45, 120 and 300
+seconds (`WATIFY_WA_RECONNECT_DELAYS`). If WhatsApp answers with a request for a new QR, the phone removed the
+device: `problem_code` becomes `relink_needed`, retrying stops, and sends fail at once with
+`wa_not_ready:relink_needed` instead of waiting. A send fails the same way with `wa_not_ready:manual_disconnect`
+after the owner pressed Disconnect. `GET /api/health` has a `whatsapp` field (`ready`, `lost`,
+`relink_needed`, `pairing`, `disconnected`) for uptime monitors.
+
+### Reconnecting after a restart
 
 Link the phone once on the website (**Connect**). After a restart Watify reconnects by itself, with no new QR
 code. Pressing Disconnect (website or API) is remembered, and Watify stays offline until you connect again.

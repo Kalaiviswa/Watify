@@ -48,13 +48,24 @@ def _now() -> datetime:
 
 
 def _wait_until_ready(max_wait: float) -> str:
-    """Return the client state, waiting up to max_wait seconds for 'ready'."""
+    """Return the client state, waiting up to max_wait seconds for 'ready'.
+
+    Waiting is pointless, so it is skipped, when the link cannot come back by
+    itself: WhatsApp wants a new QR ("relink_needed"), or the owner pressed
+    Disconnect ("manual_disconnect"). Those come back as the reason instead of
+    a state name."""
     deadline = time.monotonic() + max_wait
-    state = WaSingleton.snapshot().state
-    while state != "ready" and time.monotonic() < deadline:
+    while True:
+        snap = WaSingleton.snapshot()
+        if snap.state == "ready":
+            return "ready"
+        if snap.problem_code == "relink_needed":
+            return "relink_needed"
+        if snap.state == "disconnected" and snap.problem_code is None and WaSingleton.manual_disconnect():
+            return "manual_disconnect"
+        if time.monotonic() >= deadline:
+            return snap.state
         time.sleep(0.25)
-        state = WaSingleton.snapshot().state
-    return state
 
 
 def run_send_job(job_id: int) -> None:

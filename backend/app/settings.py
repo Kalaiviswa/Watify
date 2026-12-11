@@ -87,6 +87,12 @@ class Settings(BaseSettings):
     # QR or pair code. An explicit Disconnect is respected. Set false to
     # require a click on Connect after every restart.
     wa_auto_connect: bool = True
+    # After an unexpected WhatsApp disconnect Watify tries to reconnect, waiting
+    # these many seconds before each attempt. Empty turns retrying off.
+    wa_reconnect_delays: str = "5,15,45,120,300"
+    # How often (seconds) a connection that claims to be ready is double-checked,
+    # to catch a drop that sent no event.
+    wa_probe_s: int = Field(default=15, ge=1, le=600)
 
     @field_validator("default_country_code")
     @classmethod

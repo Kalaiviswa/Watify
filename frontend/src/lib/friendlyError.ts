@@ -12,6 +12,10 @@ export function friendlyError(raw: string | null | undefined): string {
   if (l.startsWith("daily_cap")) return "The 24-hour sending limit was reached, so this was not sent.";
   if (l.startsWith("send_timeout"))
     return "WhatsApp did not answer in time. The message may still arrive, so check before sending it again.";
+  if (l.includes("relink_needed"))
+    return "WhatsApp had unlinked this device, so nothing could be sent. Scan a new QR code on the Connect page, then send again.";
+  if (l.includes("manual_disconnect"))
+    return "WhatsApp was switched off with Disconnect when this was due. Press Connect, then send again.";
   if (l.startsWith("wa_not_ready"))
     return "WhatsApp was not connected when this was due. Reconnect on the Connect page and send again.";
   if (l.startsWith("interrupted"))

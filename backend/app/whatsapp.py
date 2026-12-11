@@ -152,6 +152,11 @@ class ClientState:
     last_error: Optional[str] = None
     last_event_at: Optional[str] = None
     db_path: str = field(default_factory=lambda: str(DB_PATH))
+    # Connection health. problem_code is None when all is well, "link_lost"
+    # while the link dropped unexpectedly and Watify is (or was) retrying, and
+    # "relink_needed" when WhatsApp wants a fresh QR (the phone unlinked it).
+    problem_code: Optional[str] = None
+    lost_at: Optional[str] = None
 
 
 class WaSingleton:
@@ -269,6 +274,8 @@ class WaSingleton:
                 last_error=cls._state.last_error,
                 last_event_at=cls._state.last_event_at,
                 db_path=cls._state.db_path,
+                problem_code=cls._state.problem_code,
+                lost_at=cls._state.lost_at,
             )
 
     @classmethod
@@ -302,6 +309,77 @@ class WaSingleton:
             elif last_error is not None:
                 cls._state.last_error = last_error
             cls._state.last_event_at = datetime.now(timezone.utc).isoformat()
+
+    # --- connection health ---
+
+    _recovering: bool = False       # a reconnect attempt is in flight after a drop
+    _reconnect_n: int = 0           # attempts made since the drop
+    _probe_misses: int = 0
+    _last_probe: float = 0.0
+
+    @staticmethod
+    def _delays() -> list[float]:
+        out: list[float] = []
+        for part in (settings.wa_reconnect_delays or "").split(","):
+            part = part.strip()
+            if part:
+                try:
+                    out.append(max(0.1, float(part)))
+                except ValueError:
+                    pass
+        return out
+
+    @classmethod
+    def _mark_lost(cls, why: str) -> None:
+        """The link dropped when nobody asked it to. Record it and start
+        reconnecting. A Disconnect pressed by the owner never comes here."""
+        if cls.manual_disconnect() or cls._cycling:
+            return
+        with cls._state_lock:
+            already = cls._state.problem_code is not None
+            if not already:
+                cls._state.problem_code = "link_lost"
+                cls._state.lost_at = datetime.now(timezone.utc).isoformat()
+        cls._set(state="disconnected", clear_qr=True, last_error="link_lost: " + why)
+        if not already:
+            log.warning("WhatsApp link lost (%s); will try to reconnect", why)
+            cls._reconnect_n = 0
+            cls._schedule_reconnect()
+
+    @classmethod
+    def _schedule_reconnect(cls) -> None:
+        delays = cls._delays()
+        n = cls._reconnect_n
+        if n >= len(delays) or cls.snapshot().problem_code != "link_lost":
+            if n >= len(delays) and delays:
+                log.warning("WhatsApp: gave up reconnecting after %d tries; press Connect", n)
+            return
+        t = threading.Timer(delays[n], lambda: cls._cmd_q.put(("reconnect", None)))
+        t.daemon = True
+        t.start()
+
+    @classmethod
+    def _mark_restored(cls) -> None:
+        with cls._state_lock:
+            was = cls._state.problem_code
+            since = cls._state.lost_at
+            cls._state.problem_code = None
+            cls._state.lost_at = None
+        cls._recovering = False
+        cls._reconnect_n = 0
+        cls._probe_misses = 0
+        if was:
+            log.info("WhatsApp link restored (was %s since %s)", was, since)
+
+    @classmethod
+    def _mark_relink_needed(cls) -> None:
+        with cls._state_lock:
+            if cls._state.problem_code != "relink_needed":
+                if cls._state.lost_at is None:
+                    cls._state.lost_at = datetime.now(timezone.utc).isoformat()
+                cls._state.problem_code = "relink_needed"
+                log.warning("WhatsApp asked for a new QR: the phone unlinked this device; scan again on the Connect page")
+        cls._recovering = False
 
     # --- worker lifecycle ---
 
@@ -513,6 +591,10 @@ class WaSingleton:
 
             @wa.on_qr
             def _on_qr(code: str) -> None:
+                if cls._recovering:
+                    # We were reconnecting a link that used to work and WhatsApp
+                    # wants a brand-new pairing: the phone removed this device.
+                    cls._mark_relink_needed()
                 try:
                     durl = wars_mod.qr_to_data_url(code)
                 except Exception as e:  # noqa: BLE001
@@ -544,6 +626,7 @@ class WaSingleton:
                 # Don't touch `wa` here -- PyO3 !Send panics. Queue the
                 # persist for the worker, which owns wa.
                 cls._set(state="ready", clear_qr=True, clear_pair_code=True, clear_error=True)
+                cls._mark_restored()
                 log.info("wars on_connected: state=ready")
                 cls._cmd_q.put(("persist", None))
 
@@ -556,8 +639,13 @@ class WaSingleton:
                 if cls._cycling:
                     log.info("wars on_disconnect: suppressed during auto-cycle")
                     return
+                prev = cls.snapshot().state
+                if prev == "disconnected":
+                    return  # already handled (e.g. the owner pressed Disconnect)
                 cls._set(state="disconnected", clear_qr=True)
                 log.info("wars on_disconnect: state=disconnected")
+                if prev == "ready":
+                    cls._mark_lost("disconnected by WhatsApp or the network")
 
             @wa.on_message
             def _on_message(msg: Any) -> None:
@@ -609,12 +697,32 @@ class WaSingleton:
             and flip state to "ready" when it returns True. Idempotent
             -- safe to call repeatedly."""
             try:
-                if cls.snapshot().state == "pairing" and wa.is_connected():
+                snap0 = cls.snapshot()
+                if snap0.state in ("pairing", "disconnected") and snap0.problem_code != "relink_needed" and wa.is_connected() and not cls.manual_disconnect() and (snap0.state == "pairing" or snap0.problem_code):
                     cls._set(state="ready", clear_qr=True, clear_error=True)
+                    cls._mark_restored()
                     log.info(
                         "wars: is_connected()==True, state=ready (callback fallback)"
                     )
                     _persist_session()
+            except Exception:  # noqa: BLE001
+                pass
+
+        def _probe() -> None:
+            """Catch a drop that sent no event: a link that says "ready" but
+            is not connected, seen twice in a row."""
+            now = time.monotonic()
+            if now - cls._last_probe < settings.wa_probe_s:
+                return
+            cls._last_probe = now
+            try:
+                if cls.snapshot().state == "ready" and not wa.is_connected():
+                    cls._probe_misses += 1
+                    if cls._probe_misses >= 2:
+                        cls._probe_misses = 0
+                        cls._mark_lost("connection check failed")
+                else:
+                    cls._probe_misses = 0
             except Exception:  # noqa: BLE001
                 pass
 
@@ -623,6 +731,7 @@ class WaSingleton:
                 cmd, arg = cls._cmd_q.get(timeout=2.0)
             except queue.Empty:
                 _check_connected()
+                _probe()
                 continue
             except Exception:  # noqa: BLE001
                 continue
@@ -636,6 +745,23 @@ class WaSingleton:
             try:
                 if cmd == "persist":
                     _persist_session()
+                    continue
+                if cmd == "reconnect":
+                    snap = cls.snapshot()
+                    if snap.problem_code != "link_lost" or snap.state == "ready" or cls.manual_disconnect():
+                        continue
+                    cls._reconnect_n += 1
+                    cls._recovering = True
+                    log.info("WhatsApp: reconnect attempt %d", cls._reconnect_n)
+                    try:
+                        wa.connect()
+                        _check_connected()
+                    except Exception as e:  # noqa: BLE001
+                        log.warning("WhatsApp reconnect attempt %d failed: %s", cls._reconnect_n, e)
+                        cls._set(state="disconnected", last_error=f"link_lost: {e}"[:200])
+                    snap = cls.snapshot()
+                    if snap.problem_code == "link_lost" and snap.state != "ready":
+                        cls._schedule_reconnect()
                     continue
                 if cmd == "connect":
                     # TKT-0014: when arg is a non-empty string, hand the
@@ -703,6 +829,11 @@ class WaSingleton:
         snap = cls.snapshot()
         if snap.state in ("ready", "pairing"):
             return snap
+        # An owner-pressed Connect starts a fresh attempt: forget an old give-up.
+        cls._recovering = False
+        with cls._state_lock:
+            if cls._state.problem_code == "link_lost":
+                cls._reconnect_n = 0
         cls._set(state="pairing", clear_error=True, clear_pair_code=True)
         cls._cmd_q.put(("connect", phone))
         return cls.snapshot()
@@ -714,6 +845,10 @@ class WaSingleton:
         # Optimistic state flip: wars.disconnect is idempotent, the worker
         # will catch up. UI doesn't have to wait one poll for the truth.
         cls._set(state="disconnected", clear_qr=True, clear_pair_code=True, owner_phone=None)
+        with cls._state_lock:
+            cls._state.problem_code = None
+            cls._state.lost_at = None
+        cls._recovering = False
         if cls._worker is not None and cls._worker.is_alive():
             cls._cmd_q.put(("disconnect", None))
         return cls.snapshot()

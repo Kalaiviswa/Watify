@@ -190,6 +190,17 @@ app.include_router(whatsapp.router)
 app.include_router(jobs.router)
 
 
+def _wa_health() -> str:
+    from app.whatsapp import WaSingleton
+
+    snap = WaSingleton.snapshot()
+    if snap.problem_code == "relink_needed":
+        return "relink_needed"
+    if snap.problem_code == "link_lost":
+        return "lost"
+    return snap.state
+
+
 @app.get("/api/health")
 def health() -> dict[str, object]:
     # TKT-0046: tell the frontend whether registration is closed so the
@@ -213,6 +224,9 @@ def health() -> dict[str, object]:
         # Null when unconfigured so the operator can spot the missing
         # secret with one curl. The full secret never leaves the box.
         "app_fingerprint": app_fingerprint(),
+        # ready, pairing, disconnected, error; "lost" while a dropped link is
+        # being recovered. For uptime monitors.
+        "whatsapp": _wa_health(),
     }
 
 

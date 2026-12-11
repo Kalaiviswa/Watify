@@ -134,6 +134,11 @@ export type WaState = {
   last_event_at: string | null;
   // A linked device is saved: the app reconnects by itself after a restart.
   session_saved?: boolean;
+  // Connection health: the link dropped when nobody asked it to.
+  link_lost?: boolean;
+  lost_since?: string | null;
+  problem_code?: "link_lost" | "relink_needed" | null;
+  problem?: string | null;
 };
 
 export type WaSendResult = {
