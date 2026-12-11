@@ -188,6 +188,16 @@ rec("A32 the website is also under the global cap", st in (201, 429) and (st == 
 st, au = web("GET", "/api/audit?limit=200")
 rec("A33 audit records the key's send requests", st == 200 and any(r.get("path") == "/api/send" for r in au), len(au))
 
+# a key cannot delete a group that has a held or waiting job
+D = mk("Deleter", ["groups:delete", "groups:read", "groups:write", "contacts:write", "send:create", "jobs:read"])["secret"]
+st, dg = web("POST", "/api/groups", {"name": "Held"})
+web("POST", f"/api/groups/{dg['id']}/contacts", {"name": "H", "phone": "+919800007777"})
+st, hj, _ = kc(D, "POST", "/api/send", {"group_id": dg["id"], "message": "held", "schedule": when, "min_delay_s": 5, "max_delay_s": 8}, "idem-held-0001")
+st, b, _ = kc(D, "DELETE", f"/api/groups/{dg['id']}")
+rec("A34 a key cannot delete a group with a job awaiting approval", hj["status"] == "awaiting_approval" and st == 409 and b.get("error") == "group_has_active_jobs", f"{st}")
+st, _ = web("GET", f"/api/jobs/{hj['id']}")
+rec("A35 the held job is still there after the refused delete", st == 200, st)
+
 json.dump(results, open(out, "w"), indent=1)
 p = sum(r["pass"] for r in results)
 print(f"SUMMARY {p}/{len(results)} pass; failing: {[r['id'] for r in results if not r['pass']]}")

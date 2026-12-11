@@ -165,7 +165,7 @@ def delete_group(
         live = session.exec(
             select(SendJob.id).where(
                 SendJob.group_id == group_id,
-                SendJob.status.in_([JobStatus.pending, JobStatus.scheduled, JobStatus.running]),
+                SendJob.status.in_([JobStatus.awaiting_approval, JobStatus.pending, JobStatus.scheduled, JobStatus.running]),
             )
         ).first()
         if live is not None:

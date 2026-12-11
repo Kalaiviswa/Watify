@@ -102,7 +102,7 @@
  {
   "id": "A20 approve and reject at once: exactly one wins",
   "pass": true,
-  "note": "[409, 409, 409, 200]"
+  "note": "[200, 409, 409, 409]"
  },
  {
   "id": "A21 a key can cancel its own held job",
@@ -142,7 +142,7 @@
  {
   "id": "A28 the list shows numbers hidden without contacts:read",
   "pass": true,
-  "note": "[{'phone': '91XXXXXX0005', 'created_at': '2026-12-11T11:35:59.782659', 'source': 'Sender A', 'note': 'asked to stop'}]"
+  "note": "[{'phone': '91XXXXXX0005', 'created_at': '2026-12-11T12:17:46.736770', 'source': 'Sender A', 'note': 'asked to stop'}]"
  },
  {
   "id": "A29 the owner can remove it",
@@ -157,7 +157,7 @@
  {
   "id": "A31 global cap stops everyone at its limit (150 here)",
   "pass": true,
-  "note": "[(429, 'this key'), (201, None), (429, 'all messages'), (429, 'all messages'), (429, 'all messages'), (429, 'all messages')]"
+  "note": "[(201, None), (201, None), (429, 'all messages'), (429, 'all messages'), (429, 'all messages'), (429, 'all messages')]"
  },
  {
   "id": "A32 the website is also under the global cap",
@@ -168,5 +168,15 @@
   "id": "A33 audit records the key's send requests",
   "pass": true,
   "note": "32"
+ },
+ {
+  "id": "A34 a key cannot delete a group with a job awaiting approval",
+  "pass": true,
+  "note": "409"
+ },
+ {
+  "id": "A35 the held job is still there after the refused delete",
+  "pass": true,
+  "note": "200"
  }
 ]

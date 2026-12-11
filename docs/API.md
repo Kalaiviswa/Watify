@@ -150,17 +150,37 @@ Suggested rollout: keep using approval for a couple of weeks and watch the Histo
 
 ## 5. Errors
 
-The `409`, `422` and `429` answers carry a short code in `error` and often a sentence in `detail`. Errors look like `{"error": "group_full", "max": 20}` or `{"detail": "group_not_found"}`.
+Almost every error has the same shape: a short code in `error`, a sentence in `detail`, and sometimes
+extra fields. Test on `error`, show `detail` to a person. These are real answers:
+
+```json
+{"error": "group_not_found", "detail": "group_not_found"}
+{"error": "group_full", "max": 20}
+{"error": "duplicate_contact", "detail": "Asha already has this number in the group", "contact_id": 1}
+{"error": "insufficient_scope", "scope": "groups:delete", "detail": "this key does not have the 'groups:delete' scope"}
+{"error": "auth_required", "detail": "api key invalid"}
+{"error": "rate_limited", "detail": "5 per 1 minute", "retry_after": 60}
+{"error": "too_many_failed_keys", "detail": "Too many wrong API keys from this address. Try again in 899 seconds."}
+{"error": "daily_cap", "scope": "this key", "limit": 50, "used": 38, "requested": 19, "detail": "..."}
+{"error": "sync_rejected", "reasons": [{"index": 0, "reason": "phone has no country code (3 digits); ..."}]}
+```
+
+Two exceptions: a wrong-shaped request body (a missing field, an empty name) is `422` with FastAPI's own
+format, `{"detail": [{"loc": ["body", "name"], "msg": "String should have at least 1 character", ...}]}`,
+where `detail` is a list; and some errors have no `detail` sentence, only `error` and their extra fields
+(`group_full`, `sync_rejected`).
+
+The `detail` of a `401` says why: `api key invalid`, `api key revoked` or `api key expired` (with no key at all it says `missing watify_session cookie`, because the website uses a cookie). A sync that would push a group over its limit is `409 group_full` with `max` and `would_have`.
 
 | Status | Meaning |
 |---|---|
-| 401 | Missing, wrong, revoked or expired key. |
-| 403 | The key lacks the scope (`insufficient_scope`), or the action is for the website only (`session_only`). |
 | 400 | Missing or malformed `Idempotency-Key`. |
-| 404 | No such group, contact or job. |
+| 401 | Missing, wrong, revoked or expired key. |
+| 403 | The key lacks the scope (`insufficient_scope`), the action is for the website only (`session_only`), or it is another key's job (`not_your_job`). |
+| 404 | `group_not_found`, `contact_not_found`, `job_not_found`. |
 | 409 | `group_full`, `group_name_taken`, `duplicate_contact`, `group_has_active_jobs`, `no_saved_session`, `idempotency_conflict`, `not_awaiting_approval`. |
-| 422 | Invalid input: phone without a country code, blank name, bad row in a sync. |
-| 429 | `daily_cap` (section 4); more than 5 send requests a minute (wait and retry); or ten wrong keys within 10 minutes from one address locks that address out of key requests for 15 minutes (`Retry-After` says how long), even for a correct key. Your website login is not affected. |
+| 422 | Invalid input: a phone without a country code (the sentence is in `error`), `group_has_no_contacts`, `schedule_invalid`, `schedule_in_past`, `delay_too_short`, `phone_not_allowed` (a key may not start pairing), `sync_rejected`, or a missing or too-long field (FastAPI's format). |
+| 429 | `daily_cap` (section 4); more than 5 send requests a minute (wait and retry); or ten wrong keys within 10 minutes from one address locks that address out of key requests for 15 minutes (`too_many_failed_keys`; the `Retry-After` header says how long), even for a correct key. The send limit answer (`rate_limited`) gives `retry_after` in seconds. Your website login is not affected. |
 
 ## 6. Reconnecting after a restart
 
