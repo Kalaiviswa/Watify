@@ -77,7 +77,8 @@ A request without the needed scope gets `403 insufficient_scope` and the scope's
 | `GET /api/jobs` | jobs:read | Recent jobs, newest first. Filters: `?status=awaiting_approval`, `?group_id=1`, `?limit=50`, `?before=<job id>`. |
 | `GET /api/jobs/{id}` | jobs:read | One job with each recipient's result. |
 | `DELETE /api/jobs/{id}` | jobs:cancel | Cancel a job created by this key that has not finished (held, scheduled or running). |
-| `POST /api/jobs/{id}/approve`, `/reject` | website only | The owner's decision on a held job. A key gets `403 session_only`. |
+| `POST /api/jobs/{id}/approve` | website only | The owner releases a held job. A key gets `403 session_only`. |
+| `POST /api/jobs/{id}/reject` | website only | The owner refuses a held job; nothing is sent. |
 | `GET /api/optout` | groups:read | The do-not-message list. |
 | `POST /api/optout` | optout:write | `{"phone": "+919876543210", "note": "asked to stop"}`. Adding twice is harmless. |
 | `DELETE /api/optout/{phone}` | website only | Only the owner can take a number off the list. |
@@ -188,7 +189,9 @@ Link the phone once on the website (**Connect**). After a restart Watify reconne
 code. Pressing Disconnect (website or API) is remembered, and Watify stays offline until you connect again.
 `WATIFY_WA_AUTO_CONNECT=false` turns this off.
 
-## 7. Ready-made scripts
+## 7. For an AI agent, and ready-made scripts
+
+`docs/GROK_SKILL.md` is a short instruction file to give an agent (Grok or any other): the rules it must follow, the usual jobs, and how to read errors. `backend/scripts/check_api_docs.py` fails if this guide and the code's routes or permissions drift apart.
 
 - `scripts/agent_add_contacts.py`: add people to a group from a CSV file or the command line (`--dry-run` to preview, `--create` to make the group).
 - `scripts/agent_send_test.py`: ask to send a message to a group, then wait while you approve it on the History page.
