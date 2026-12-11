@@ -141,6 +141,10 @@ Pre-TKT-0050 bug. Make sure you're on `main` past commit `a8f3557`. Current Disc
 ### Port already in use
 Both dev servers bind to localhost. If `:8000` or `:3000` is taken, kill the holding process (`netstat -ano | findstr :8000` on Windows, `lsof -i :8000` on POSIX).
 
+### What "sent" means
+
+Each recipient is sent one at a time. `sent` means **WhatsApp accepted the message**, and the message id it issued is saved (`message_id`). It does **not** mean delivered or read: the `wars` library (0.1.4) does not report receipts. `failed` carries WhatsApp's own error text. One failed recipient never stops the others; the job finishes as `failed` with per-recipient counts. If WhatsApp is disconnected, a job waits up to 30 s for it to come back before failing recipients with `wa_not_ready`. A send with no answer after 30 s is `failed` with `send_timeout`, though it may still arrive.
+
 ### Account suspended
 WhatsApp may unlink the device or ban the account if send volume looks bot-like. See `docs/wars.md` "WhatsApp Terms of Service - practical risk note" for the thresholds. The dashboard shows a soft-cap reminder at 100 sent in 24h.
 

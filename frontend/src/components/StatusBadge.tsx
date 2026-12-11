@@ -10,10 +10,18 @@ const TONES: Record<string, string> = {
   cancelled: "bg-zinc-200 text-zinc-700 dark:bg-zinc-700 dark:text-zinc-300",
 };
 
+const HINTS: Record<string, string> = {
+  sent: "Accepted by WhatsApp. Delivery to the phone is not confirmed.",
+  completed: "Every message was accepted by WhatsApp. Delivery is not confirmed.",
+};
+
 export default function StatusBadge({ status }: { status: JobStatus | AttemptStatus }) {
   const tone = TONES[status] ?? "bg-zinc-100 text-zinc-700 dark:bg-zinc-800";
   return (
-    <span className={`inline-flex items-center rounded-md px-2 py-0.5 text-xs font-medium ${tone}`}>
+    <span
+      title={HINTS[status]}
+      className={`inline-flex items-center rounded-md px-2 py-0.5 text-xs font-medium ${tone}`}
+    >
       {status}
     </span>
   );

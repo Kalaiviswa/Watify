@@ -23,7 +23,8 @@ function HistoryInner() {
         <div>
           <h1 className="text-2xl font-semibold tracking-tight">Send History</h1>
           <p className="text-sm text-zinc-600 dark:text-zinc-400 mt-1">
-            Recent send jobs and per-recipient delivery.
+            Recent send jobs and per-recipient results. "Sent" means WhatsApp accepted the message;
+            delivery to the phone is not confirmed (a switched-off phone receives it later).
           </p>
         </div>
         <Link

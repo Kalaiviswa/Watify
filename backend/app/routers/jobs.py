@@ -77,6 +77,7 @@ class SendAttemptRead(BaseModel):
     status: AttemptStatus
     sent_at: UtcDatetime | None
     error: str | None
+    message_id: str | None = None
 
 
 class SendJobDetail(SendJobRead):
@@ -231,6 +232,7 @@ def get_job(
             status=a.status,
             sent_at=a.sent_at,
             error=a.error,
+            message_id=a.message_id,
         )
         for a, c in attempts_rows
     ]

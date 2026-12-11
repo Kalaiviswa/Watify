@@ -228,6 +228,7 @@ export type SendAttemptRead = {
   status: AttemptStatus;
   sent_at: string | null;
   error: string | null;
+  message_id?: string | null;
 };
 
 export type SendJobDetail = SendJobRead & {

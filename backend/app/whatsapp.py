@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import logging
 import os
+import concurrent.futures
 import queue
 import threading
 import time
@@ -26,6 +27,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Optional
 
+from app.jid import redact_phone
 from app.settings import settings
 
 if TYPE_CHECKING:
@@ -120,6 +122,18 @@ DB_PATH = Path(settings.whatsapp_db).resolve()
 # QR. See TKT-0019.
 QR_STALE_THRESHOLD_S = 45
 WATCHDOG_INTERVAL_S = 5
+
+# How long a caller waits for wars to accept one message. The worker owns
+# the only wars handle, so a slow send also delays the ones queued behind it.
+SEND_TIMEOUT_S = 30.0
+
+
+class SendFailed(RuntimeError):
+    """wars refused or could not complete one send. The client itself is fine."""
+
+
+class SendTimeout(SendFailed):
+    """No answer from wars in SEND_TIMEOUT_S. The message may still go out."""
 
 
 @dataclass
@@ -565,8 +579,17 @@ class WaSingleton:
                 elif cmd == "send_self":
                     wa.send(arg)
                 elif cmd == "send_to":
-                    phone, text = arg
-                    wa.send(phone, text)
+                    # One recipient failing is that recipient's problem: hand
+                    # the error back to the caller and keep the client "ready".
+                    # Connection loss is reported by on_disconnect instead.
+                    phone, text, fut = arg
+                    if not fut.set_running_or_notify_cancel():
+                        continue  # caller already gave up before we started
+                    try:
+                        fut.set_result(str(wa.send(phone, text)))
+                    except Exception as e:  # noqa: BLE001
+                        log.warning("wars send to %s failed: %s", redact_phone(phone), e)
+                        fut.set_exception(e)
             except Exception as e:  # noqa: BLE001
                 log.exception("wars cmd %s failed", cmd)
                 cls._set(state="error", last_error=f"{cmd}: {e}")
@@ -658,5 +681,22 @@ class WaSingleton:
         cls._cmd_q.put(("send_self", text))
 
     @classmethod
-    def send_to(cls, phone: str, text: str) -> None:
-        cls._cmd_q.put(("send_to", (phone, text)))
+    def send_to(cls, phone: str, text: str) -> str:
+        """Send one message and return the message id WhatsApp issued.
+
+        Blocks until wars accepted the message (id returned) or refused it.
+        Raises SendFailed / SendTimeout. This is acceptance by WhatsApp, not
+        delivery: wars 0.1.4 exposes no delivery or read receipts.
+        """
+        fut: concurrent.futures.Future[str] = concurrent.futures.Future()
+        cls._cmd_q.put(("send_to", (phone, text, fut)))
+        try:
+            return fut.result(timeout=SEND_TIMEOUT_S)
+        except concurrent.futures.TimeoutError:
+            fut.cancel()  # skipped if still queued; harmless if already running
+            raise SendTimeout(
+                f"send_timeout: no answer from WhatsApp in {SEND_TIMEOUT_S:g}s "
+                "(it may still be delivered)"
+            ) from None
+        except Exception as e:  # noqa: BLE001
+            raise SendFailed(str(e) or type(e).__name__) from e

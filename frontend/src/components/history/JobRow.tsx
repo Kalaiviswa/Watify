@@ -53,7 +53,10 @@ export default function JobRow({
         <td className="px-3 py-2 align-top">
           <StatusBadge status={job.status} />
         </td>
-        <td className="px-3 py-2 align-top text-xs">
+        <td
+          className="px-3 py-2 align-top text-xs"
+          title="Accepted by WhatsApp / total. Delivery is not confirmed."
+        >
           <span className="text-emerald-700 dark:text-emerald-300">{counts.sent}</span>
           {" / "}
           {counts.total}

@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field
 from app.jid import InvalidPhoneError, normalize_phone, redact_phone
 from app.limiter import limiter
 from app.settings import settings
-from app.whatsapp import WaSingleton
+from app.whatsapp import SendFailed, WaSingleton
 
 router = APIRouter(prefix="/api/wa", tags=["whatsapp"])
 
@@ -128,7 +128,13 @@ def test_send_to(request: Request, body: WaTestToRequest) -> WaSendResult:
         phone = normalize_phone(body.phone)
     except InvalidPhoneError as e:
         raise HTTPException(status_code=422, detail=str(e))
-    WaSingleton.send_to(phone, body.text)
+    try:
+        WaSingleton.send_to(phone, body.text)
+    except SendFailed as e:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail={"error": "send_failed", "detail": str(e)[:200]},
+        )
     return WaSendResult(
         queued=True,
         target="number",

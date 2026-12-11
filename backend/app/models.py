@@ -82,6 +82,8 @@ class SendAttempt(SQLModel, table=True):
     status: AttemptStatus = Field(default=AttemptStatus.pending, index=True)
     sent_at: datetime | None = None
     error: str | None = Field(default=None, max_length=512)
+    # Id WhatsApp issued when it accepted the message. Acceptance, not delivery.
+    message_id: str | None = Field(default=None, max_length=128)
 
     job: SendJob | None = Relationship(back_populates="attempts")
 
