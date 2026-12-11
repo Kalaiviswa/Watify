@@ -174,12 +174,21 @@ call("POST", f"/api/groups/{mg}/contacts", {"name": "me2", "phone": "+9191000000
 time.sleep(61)
 naive = call("POST", "/api/send", {"group_id": mg, "message": "naive", "schedule": target.replace(tzinfo=None).isoformat()}, ck=ck)
 offs = call("POST", "/api/send", {"group_id": mg, "message": "offset", "schedule": target.isoformat()}, ck=ck)
-hn = dt.datetime.fromisoformat(naive["json"]["scheduled_at"].replace("Z", "")).replace(tzinfo=dt.timezone.utc)
-ho = dt.datetime.fromisoformat(offs["json"]["scheduled_at"].replace("Z", "")).replace(tzinfo=dt.timezone.utc)
-shift = (hn - ho).total_seconds() / 3600
-rec("S-01", "scheduling", "R-S1 '7:00 PM IST' means 7:00 PM IST whoever submits it", "naive local time handled as IST (or refused)",
-    "no 5.5 h error", f"naive 19:00 fires {abs(shift):.1f} h from the intended 19:00 IST", F if abs(shift) > 0.1 else P,
-    "a bot that writes 2026-12-12T19:00:00 without +05:30 sends the reminder at 12:30 AM IST; the API does not warn")
+ho = dt.datetime.fromisoformat(offs["json"]["scheduled_at"].replace("Z", "+00:00"))
+if ho.tzinfo is None:
+    ho = ho.replace(tzinfo=dt.timezone.utc)
+if naive["status"] == 422:
+    named = "zone" in str(naive["json"]).lower() or "offset" in str(naive["json"]).lower()
+    rec("S-01", "scheduling", "R-S1 '7:00 PM IST' means 7:00 PM IST whoever submits it", "naive local time handled as IST (or refused)",
+        "refused with a message naming the missing zone", f"naive 19:00 refused (422) naming the zone problem: {named}", P if named else F)
+else:
+    hn = dt.datetime.fromisoformat(naive["json"]["scheduled_at"].replace("Z", "+00:00"))
+    if hn.tzinfo is None:
+        hn = hn.replace(tzinfo=dt.timezone.utc)
+    shift = (hn - ho).total_seconds() / 3600
+    rec("S-01", "scheduling", "R-S1 '7:00 PM IST' means 7:00 PM IST whoever submits it", "naive local time handled as IST (or refused)",
+        "no 5.5 h error", f"naive 19:00 fires {abs(shift):.1f} h from the intended 19:00 IST", F if abs(shift) > 0.1 else P,
+        "a bot that writes 2026-12-12T19:00:00 without +05:30 sends the reminder at 12:30 AM IST; the API does not warn")
 rec("S-02", "scheduling", "R-S1 an explicit IST offset is honoured", "19:00+05:30 stored as 13:30 UTC",
     "13:30Z", offs["json"]["scheduled_at"], P if "T13:30" in offs["json"]["scheduled_at"] else F,
     "response has no zone marker (naive string), so readers must assume UTC")

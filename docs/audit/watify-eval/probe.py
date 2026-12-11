@@ -184,7 +184,7 @@ def add(gid, name, phone):
 
 cases = [
     ("P-01", "+91 98765 43210", 201, "919876543210"),
-    ("P-02", "98765-43210", 201, None),
+    ("P-02", "98765-43210", 422, None),   # 10 digits, no country code (was accepted before the phone fix)
     ("P-03", "9876543210", None, None),   # 10 digits, no country code
     ("P-04", "12345", 422, None),
     ("P-05", "abc", 422, None),
@@ -280,14 +280,15 @@ GE = mk_group("EmptyGroup")[1]["id"]
 s, js, *_ = send({"group_id": GE, "message": "m"});                  rec("J-09", "jobs", "empty group", "422 group_has_no_contacts", f"{s} {js}", s == 422)
 wait_send_window()
 
-# naive schedule = UTC
+# a schedule without a zone is refused; an explicit offset is honoured
 fut = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=30))
 naive = fut.replace(tzinfo=None).isoformat()
 s, js, *_ = send({"group_id": JG, "message": "later", "schedule": naive})
+rec("J-10", "jobs", "naive ISO schedule is refused with a message about the zone", "422 schedule_needs_timezone",
+    f"{s} {js}", s == 422 and isinstance(js, dict) and js.get("error") == "schedule_needs_timezone",
+    "was: interpreted as UTC (a user typing IST without an offset fired 5.5h late)")
+s, js, *_ = send({"group_id": JG, "message": "later", "schedule": fut.isoformat()})
 sched_id = js and js.get("id")
-rec("J-10", "jobs", "naive ISO schedule is interpreted as UTC", "scheduled_at == naive as UTC",
-    f"{s} {js and js.get('scheduled_at')}", s == 201 and js["scheduled_at"].startswith(fut.strftime("%Y-%m-%dT%H:%M")),
-    "UI must send an explicit offset; a user typing local time (IST) without offset would fire 5.5h late")
 s, *_ = call("DELETE", f"/api/jobs/{sched_id}", cookies=ck)
 rec("J-11", "jobs", "cancel scheduled job", "204", s, s == 204)
 s, js, *_ = call("DELETE", f"/api/jobs/{sched_id}", cookies=ck)
