@@ -14,12 +14,14 @@ from app import auth_repo
 from app.auth_middleware import AuthMiddleware
 from app.csrf_middleware import CSRFMiddleware
 from app.db import engine, init_db
+from app.recovery import reconcile_jobs
 from app.identity import fingerprint as app_fingerprint
 from app.identity import is_configured as identity_configured
 from app.limiter import limiter, rate_limit_handler
 from app.logging_setup import configure as configure_logging
 from app.routers import auth, groups, jobs, whatsapp
 from app.scheduler import shutdown as scheduler_shutdown
+from app.scheduler import resume as scheduler_resume
 from app.scheduler import start as scheduler_start
 from app.settings import settings
 
@@ -41,7 +43,13 @@ async def lifespan(app: FastAPI):
             "manually: `openssl rand -hex 32`."
         )
     init_db()
-    scheduler_start()
+    # Repair job bookkeeping left by a crash or outage before anything fires.
+    scheduler_start(paused=True)
+    try:
+        reconcile_jobs()
+    except Exception:  # noqa: BLE001 - never block startup on repair
+        log.exception("startup job reconciliation failed")
+    scheduler_resume()
     try:
         yield
     finally:

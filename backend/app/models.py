@@ -15,6 +15,8 @@ class JobStatus(str, Enum):
     completed = "completed"
     failed = "failed"
     cancelled = "cancelled"
+    # Was due while the backend was down, later than the allowed lateness.
+    missed = "missed"
 
 
 class AttemptStatus(str, Enum):

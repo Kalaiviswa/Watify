@@ -69,6 +69,12 @@ class Settings(BaseSettings):
     # country code (+..., 00..., or 11-15 digits) are never changed.
     default_country_code: str = ""
 
+    # How late a scheduled job may start. If the backend was down when a job
+    # was due, it still runs when it comes back within this many seconds;
+    # later than that the job is marked `missed` and is NOT sent (a webinar
+    # reminder arriving after the webinar is worse than none).
+    missed_job_grace_s: int = Field(default=300, ge=1, le=86400)
+
     @field_validator("default_country_code")
     @classmethod
     def _check_default_country_code(cls, v: str) -> str:

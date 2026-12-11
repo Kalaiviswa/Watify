@@ -181,14 +181,21 @@ def create_send(
     session.commit()
     session.refresh(job)
 
-    get_scheduler().add_job(
-        "app.sender:run_send_job",
-        trigger=DateTrigger(run_date=run_at),
-        args=[job.id],
-        id=aps_job_id(job.id),
-        replace_existing=True,
-        misfire_grace_time=300,
-    )
+    try:
+        get_scheduler().add_job(
+            "app.sender:run_send_job",
+            trigger=DateTrigger(run_date=run_at),
+            args=[job.id],
+            id=aps_job_id(job.id),
+            replace_existing=True,
+            misfire_grace_time=settings.missed_job_grace_s,
+        )
+    except Exception:  # noqa: BLE001
+        job.status = JobStatus.failed
+        job.finished_at = _now()
+        session.add(job)
+        session.commit()
+        raise HTTPException(status_code=503, detail={"error": "scheduler_unavailable", "detail": "the job could not be scheduled and was not sent"})
 
     return _job_to_read(session, job, group_name=group.name)
 
@@ -253,7 +260,12 @@ def cancel_job(
     job = session.get(SendJob, job_id)
     if job is None:
         raise HTTPException(status_code=404, detail="job_not_found")
-    if job.status in (JobStatus.completed, JobStatus.failed, JobStatus.cancelled):
+    if job.status in (
+        JobStatus.completed,
+        JobStatus.failed,
+        JobStatus.cancelled,
+        JobStatus.missed,
+    ):
         raise HTTPException(status_code=409, detail="job_already_terminal")
 
     job.status = JobStatus.cancelled

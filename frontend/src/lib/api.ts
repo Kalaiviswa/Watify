@@ -194,7 +194,7 @@ export const DEFAULT_MIN_DELAY_S = 3;
 export const DEFAULT_MAX_DELAY_S = 30;
 export const MAX_DELAY_S = 300;
 
-export type JobStatus = "pending" | "scheduled" | "running" | "completed" | "failed" | "cancelled";
+export type JobStatus = "pending" | "scheduled" | "running" | "completed" | "failed" | "cancelled" | "missed";
 
 export type AttemptStatus = "pending" | "sent" | "failed";
 

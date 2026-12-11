@@ -141,6 +141,13 @@ Pre-TKT-0050 bug. Make sure you're on `main` past commit `a8f3557`. Current Disc
 ### Port already in use
 Both dev servers bind to localhost. If `:8000` or `:3000` is taken, kill the holding process (`netstat -ano | findstr :8000` on Windows, `lsof -i :8000` on POSIX).
 
+### If the backend stops
+
+On every start Watify checks its jobs before anything runs:
+- A job that was `running` when the backend died is marked `failed`, and its unconfirmed recipients are marked `failed` ("interrupted"). It is **not resumed**, because a message in flight may already have gone out and resuming could message people twice. Send again if you want the rest to receive it.
+- A scheduled job that was due while the backend was down still runs if it is less than `WATIFY_MISSED_JOB_GRACE_S` late (default 300 s). Later than that it is marked `missed` and is **not sent**: a webinar reminder that arrives after the webinar does harm.
+- A job that lost its scheduler entry is queued again if still inside the grace period, otherwise marked `missed`.
+
 ### What "sent" means
 
 Each recipient is sent one at a time. `sent` means **WhatsApp accepted the message**, and the message id it issued is saved (`message_id`). It does **not** mean delivered or read: the `wars` library (0.1.4) does not report receipts. `failed` carries WhatsApp's own error text. One failed recipient never stops the others; the job finishes as `failed` with per-recipient counts. If WhatsApp is disconnected, a job waits up to 30 s for it to come back before failing recipients with `wa_not_ready`. A send with no answer after 30 s is `failed` with `send_timeout`, though it may still arrive.
