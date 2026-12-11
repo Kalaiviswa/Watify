@@ -1,7 +1,7 @@
 import HeroCTAs from "@/components/HeroCTAs";
 
 export const metadata = {
-  title: "Watify -- WhatsApp notifications for your friend watchlists",
+  title: "Watify -- WhatsApp announcements for your contact groups",
   description:
     "Single-user WhatsApp notification service. Pair with QR, group your contacts, send on schedule with a random per-recipient delay.",
 };
@@ -38,15 +38,15 @@ export default function HeroPage() {
         </div>
 
         <h1 className="mt-6 text-4xl sm:text-6xl font-semibold tracking-tight leading-[1.05]">
-          <span className="block text-zinc-900 dark:text-white">Send WhatsApp to your</span>
+          <span className="block text-zinc-900 dark:text-white">Send WhatsApp announcements to</span>
           <span className="block bg-gradient-to-r from-emerald-300 via-teal-300 to-cyan-300 bg-clip-text text-transparent">
-            friend watchlists
+            your contact groups
           </span>
         </h1>
 
         <p className="mt-6 max-w-2xl mx-auto text-base sm:text-lg text-zinc-600 dark:text-zinc-400">
           A notification service you run on your own host. Pair once with WhatsApp, organize
-          contacts into watchlists, and send messages now or on a schedule.
+          contacts into groups, and send announcements now or on a schedule.
         </p>
 
         <div className="mt-8 flex flex-wrap items-center justify-center gap-3">

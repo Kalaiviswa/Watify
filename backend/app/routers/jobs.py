@@ -85,7 +85,7 @@ class SendJobDetail(SendJobRead):
     attempts: list[SendAttemptRead]
 
 
-def _job_counts(session: Session, job_id: int) -> JobCounts:
+def _job_counts(session: Session, job_id: int, job: SendJob | None = None) -> JobCounts:
     total = int(
         session.exec(
             select(func.count())
@@ -102,6 +102,16 @@ def _job_counts(session: Session, job_id: int) -> JobCounts:
                 .where(SendAttempt.job_id == job_id, SendAttempt.status == s)
             ).one()
         )
+
+    if total == 0 and job is not None and job.status in (JobStatus.pending, JobStatus.scheduled):
+        # Attempts are only created when the job starts. Until then, show how
+        # many people it is going to, instead of a confusing 0 / 0.
+        expected = int(
+            session.exec(
+                select(func.count()).select_from(Contact).where(Contact.group_id == job.group_id)
+            ).one()
+        )
+        return JobCounts(total=expected, pending=expected, sent=0, failed=0)
 
     return JobCounts(
         total=total,
@@ -126,7 +136,7 @@ def _job_to_read(
         min_delay_s=job.min_delay_s,
         max_delay_s=job.max_delay_s,
         created_at=job.created_at,
-        counts=_job_counts(session, job.id),
+        counts=_job_counts(session, job.id, job),
     )
 
 

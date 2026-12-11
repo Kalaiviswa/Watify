@@ -40,7 +40,7 @@ function HistoryInner() {
       ) : list.length === 0 ? (
         <EmptyState
           title="No jobs yet"
-          body="Compose your first message to broadcast it to a friend group."
+          body="Compose your first message to send it to a contact group."
           cta={
             <Link
               href="/send"
@@ -51,7 +51,7 @@ function HistoryInner() {
           }
         />
       ) : (
-        <div className="overflow-hidden rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900">
+        <div className="overflow-x-auto rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900">
           <table className="w-full text-sm">
             <thead className="bg-zinc-50 dark:bg-zinc-950 text-left text-xs uppercase tracking-wide text-zinc-500">
               <tr>

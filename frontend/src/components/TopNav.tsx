@@ -1,8 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { usePathname, useRouter } from "next/navigation";
+import { useEffect, useState } from "react";
 import ThemeToggle from "@/components/ThemeToggle";
 import { useAuth } from "@/hooks/useAuth";
 import { useHealth } from "@/hooks/useHealth";
@@ -22,6 +22,21 @@ export default function TopNav() {
   const registered = health?.registered === true;
   const router = useRouter();
   const [signingOut, setSigningOut] = useState(false);
+  const pathname = usePathname();
+  const [menuOpen, setMenuOpen] = useState(false);
+
+  // Close the phone menu after navigating.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: close on route change only
+  useEffect(() => {
+    setMenuOpen(false);
+  }, [pathname]);
+
+  const linkClass = (href: string) =>
+    `px-3 py-1.5 rounded-md transition ${
+      pathname === href || pathname?.startsWith(`${href}/`)
+        ? "bg-zinc-100 dark:bg-zinc-900 font-medium text-zinc-900 dark:text-zinc-100"
+        : "text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-900"
+    }`;
 
   async function onLogout() {
     setSigningOut(true);
@@ -52,23 +67,24 @@ export default function TopNav() {
           <span aria-hidden className="flex-1" />
         ) : user ? (
           <>
-            <ul className="flex items-center gap-1 text-sm">
+            <ul className="hidden md:flex items-center gap-1 text-sm">
               {links.map((l) => (
                 <li key={l.href}>
                   <Link
                     href={l.href}
-                    className="px-3 py-1.5 rounded-md text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-900 transition"
+                    aria-current={pathname === l.href ? "page" : undefined}
+                    className={linkClass(l.href)}
                   >
                     {l.label}
                   </Link>
                 </li>
               ))}
             </ul>
-            <div className="ml-auto flex items-center gap-3 text-sm">
+            <div className="ml-auto flex items-center gap-2 sm:gap-3 text-sm">
               <ThemeToggle />
               <Link
                 href="/profile"
-                className="text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 underline-offset-4 hover:underline"
+                className="hidden sm:inline text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 underline-offset-4 hover:underline"
                 title="Profile settings"
               >
                 {user.username}
@@ -80,6 +96,15 @@ export default function TopNav() {
                 className="px-3 py-1.5 rounded-md text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-900 transition disabled:opacity-50"
               >
                 {signingOut ? "Signing out..." : "Logout"}
+              </button>
+              <button
+                type="button"
+                className="md:hidden px-3 py-1.5 rounded-md border border-zinc-300 dark:border-zinc-700"
+                aria-expanded={menuOpen}
+                aria-controls="mobile-menu"
+                onClick={() => setMenuOpen((v) => !v)}
+              >
+                {menuOpen ? "Close" : "Menu"}
               </button>
             </div>
           </>
@@ -103,6 +128,24 @@ export default function TopNav() {
           </div>
         )}
       </nav>
+      {user && menuOpen && (
+        <ul
+          id="mobile-menu"
+          className="md:hidden border-t border-zinc-200 dark:border-zinc-800 px-4 py-2 text-sm space-y-1"
+        >
+          {[...links, { href: "/profile", label: `Profile (${user.username})` }].map((l) => (
+            <li key={l.href}>
+              <Link
+                href={l.href}
+                aria-current={pathname === l.href ? "page" : undefined}
+                className={`block ${linkClass(l.href)}`}
+              >
+                {l.label}
+              </Link>
+            </li>
+          ))}
+        </ul>
+      )}
     </header>
   );
 }

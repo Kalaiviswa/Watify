@@ -1,11 +1,13 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
+import ConfirmDialog from "@/components/ConfirmDialog";
 import EmptyState from "@/components/EmptyState";
 import RequireAuth from "@/components/RequireAuth";
 import { useGroups } from "@/hooks/useGroups";
 import { useJobs } from "@/hooks/useJobs";
+import { useWaState } from "@/hooks/useWaState";
 import {
   ApiError,
   DEFAULT_MAX_DELAY_S,
@@ -13,6 +15,7 @@ import {
   MAX_DELAY_S,
   type SendJobRead,
 } from "@/lib/api";
+import { formatWithZone, zoneLabel } from "@/lib/timeZone";
 
 type Mode = "now" | "schedule";
 
@@ -37,6 +40,11 @@ export default function SendPage() {
 function SendInner() {
   const { list: groups, isLoading: groupsLoading } = useGroups();
   const { createSend } = useJobs();
+  const { waState } = useWaState();
+  const ids = { group: useId(), message: useId(), when: useId() };
+  // Set synchronously so two submits in the same instant cannot both pass.
+  const inFlight = useRef(false);
+  const [confirming, setConfirming] = useState(false);
 
   const [groupId, setGroupId] = useState<number | "">("");
   const [message, setMessage] = useState("");
@@ -60,18 +68,31 @@ function SendInner() {
   );
 
   const rangeError = minDelay > maxDelay ? "Min delay must be <= max delay." : null;
+  const scheduledDate = mode === "schedule" ? new Date(scheduleAt) : null;
+  const scheduleError =
+    scheduledDate && (Number.isNaN(scheduledDate.getTime()) || scheduledDate.getTime() <= Date.now())
+      ? "Pick a time in the future."
+      : null;
+  const waNotReady = waState != null && waState.state !== "ready";
   const canSubmit =
     !submitting &&
     selectedGroup != null &&
     selectedGroup.contact_count > 0 &&
     message.trim().length > 0 &&
     rangeError == null &&
+    scheduleError == null &&
     minDelay >= 1 &&
     maxDelay <= MAX_DELAY_S;
 
-  async function onSubmit(e: React.FormEvent) {
+  function onSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!canSubmit || selectedGroup == null) return;
+    setConfirming(true); // nothing is sent until the person confirms
+  }
+
+  async function doSend() {
+    if (inFlight.current || selectedGroup == null) return;
+    inFlight.current = true;
     setError(null);
     setCreated(null);
     setSubmitting(true);
@@ -102,7 +123,9 @@ function SendInner() {
         setError("Could not create the send job.");
       }
     } finally {
+      inFlight.current = false;
       setSubmitting(false);
+      setConfirming(false);
     }
   }
 
@@ -120,13 +143,15 @@ function SendInner() {
         className="space-y-5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-5"
       >
         <div className="space-y-1">
-          <label className="block text-xs uppercase tracking-wide text-zinc-500">Group</label>
+          <label htmlFor={ids.group} className="block text-xs uppercase tracking-wide text-zinc-500">
+            Group
+          </label>
           {groupsLoading && groups.length === 0 ? (
             <p className="text-sm text-zinc-500">Loading groups...</p>
           ) : groups.length === 0 ? (
             <EmptyState
               title="No groups yet"
-              body="Create a friend group before composing a message."
+              body="Create a contact group before composing a message."
               cta={
                 <Link
                   href="/groups"
@@ -138,6 +163,7 @@ function SendInner() {
             />
           ) : (
             <select
+              id={ids.group}
               value={groupId === "" ? "" : String(groupId)}
               onChange={(e) => setGroupId(e.target.value === "" ? "" : Number(e.target.value))}
               className="w-full rounded-md border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 px-2 py-1.5 text-sm"
@@ -162,8 +188,11 @@ function SendInner() {
         </div>
 
         <div className="space-y-1">
-          <label className="block text-xs uppercase tracking-wide text-zinc-500">Message</label>
+          <label htmlFor={ids.message} className="block text-xs uppercase tracking-wide text-zinc-500">
+            Message
+          </label>
           <textarea
+            id={ids.message}
             value={message}
             onChange={(e) => setMessage(e.target.value)}
             rows={5}
@@ -175,8 +204,10 @@ function SendInner() {
         </div>
 
         <div className="space-y-2">
-          <label className="block text-xs uppercase tracking-wide text-zinc-500">When</label>
-          <div className="flex items-center gap-3">
+          <span id={`${ids.when}-h`} className="block text-xs uppercase tracking-wide text-zinc-500">
+            When
+          </span>
+          <div className="flex items-center gap-3" role="group" aria-labelledby={`${ids.when}-h`}>
             <ModeButton active={mode === "now"} onClick={() => setMode("now")} label="Send Now" />
             <ModeButton
               active={mode === "schedule"}
@@ -185,12 +216,25 @@ function SendInner() {
             />
           </div>
           {mode === "schedule" && (
-            <input
-              type="datetime-local"
-              value={scheduleAt}
-              onChange={(e) => setScheduleAt(e.target.value)}
-              className="rounded-md border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 px-2 py-1.5 text-sm"
-            />
+            <div className="space-y-1">
+              <input
+                id={ids.when}
+                aria-label="Date and time to send"
+                aria-describedby={`${ids.when}-zone`}
+                type="datetime-local"
+                value={scheduleAt}
+                onChange={(e) => setScheduleAt(e.target.value)}
+                className="rounded-md border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 px-2 py-1.5 text-sm"
+              />
+              <p id={`${ids.when}-zone`} className="text-xs text-zinc-500">
+                Time zone: <span className="font-medium">{zoneLabel(scheduledDate ?? new Date())}</span>{" "}
+                (this computer&apos;s zone)
+                {scheduledDate && !Number.isNaN(scheduledDate.getTime())
+                  ? ` — sends ${formatWithZone(scheduledDate)}`
+                  : ""}
+              </p>
+              {scheduleError && <p className="text-xs text-rose-600">{scheduleError}</p>}
+            </div>
           )}
         </div>
 
@@ -222,6 +266,20 @@ function SendInner() {
           {rangeError && <p className="text-xs text-rose-600">{rangeError}</p>}
         </div>
 
+        {waNotReady && (
+          <div
+            role="status"
+            className="rounded-md border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950 p-3 text-xs text-amber-800 dark:text-amber-200"
+          >
+            WhatsApp is not connected right now ({waState?.state}). Messages will fail unless it
+            reconnects within about 30 seconds.{" "}
+            <Link href="/connect" className="underline font-medium">
+              Open Connect
+            </Link>
+            .
+          </div>
+        )}
+
         {error && (
           <div className="rounded-md border border-rose-200 dark:border-rose-900 bg-rose-50 dark:bg-rose-950 p-3 text-xs text-rose-700 dark:text-rose-300">
             {error}
@@ -245,6 +303,33 @@ function SendInner() {
           </button>
         </div>
       </form>
+
+      <ConfirmDialog
+        open={confirming}
+        title={mode === "now" ? "Send this message now?" : "Schedule this message?"}
+        confirmLabel={mode === "now" ? "Send now" : "Schedule it"}
+        busy={submitting}
+        onConfirm={doSend}
+        onCancel={() => setConfirming(false)}
+      >
+        <p>
+          <span className="font-medium text-zinc-900 dark:text-zinc-100">
+            {selectedGroup?.contact_count} {selectedGroup?.contact_count === 1 ? "person" : "people"}
+          </span>{" "}
+          in &ldquo;{selectedGroup?.name}&rdquo;
+        </p>
+        <p>
+          {mode === "now"
+            ? "Right away."
+            : scheduledDate
+              ? `${formatWithZone(scheduledDate)} (${zoneLabel(scheduledDate)}).`
+              : ""}
+        </p>
+        <p className="rounded-md bg-zinc-100 dark:bg-zinc-950 p-2 font-mono text-xs whitespace-pre-wrap break-words">
+          {message.trim().length > 200 ? `${message.trim().slice(0, 200)}...` : message.trim()}
+        </p>
+        <p className="text-xs">WhatsApp messages cannot be recalled once sent.</p>
+      </ConfirmDialog>
 
       {created && (
         <div className="rounded-lg border border-emerald-200 dark:border-emerald-900 bg-emerald-50 dark:bg-emerald-950 p-5 text-sm text-emerald-800 dark:text-emerald-300">

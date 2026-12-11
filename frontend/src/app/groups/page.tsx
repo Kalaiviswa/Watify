@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
+import ConfirmDialog from "@/components/ConfirmDialog";
 import EmptyState from "@/components/EmptyState";
 import BulkAddModal from "@/components/groups/BulkAddModal";
 import RequireAuth from "@/components/RequireAuth";
@@ -49,9 +50,9 @@ function GroupsInner() {
   return (
     <div className="space-y-6">
       <header>
-        <h1 className="text-2xl font-semibold tracking-tight">Friend Groups</h1>
+        <h1 className="text-2xl font-semibold tracking-tight">Contact Groups</h1>
         <p className="text-sm text-zinc-600 dark:text-zinc-400 mt-1">
-          Create watchlists of up to {GROUP_MAX} contacts each.
+          Create contact groups of up to {GROUP_MAX} people each, such as a bootcamp batch or a webinar list.
         </p>
       </header>
 
@@ -108,11 +109,11 @@ function GroupsInner() {
                 onChange={(e) => setNewName(e.target.value)}
                 placeholder="e.g. crew"
                 maxLength={80}
-                className="flex-1 rounded-md border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 px-2 py-1.5 text-sm"
+                className="min-w-0 flex-1 rounded-md border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 px-2 py-1.5 text-sm"
               />
               <button
                 type="submit"
-                className="rounded-md bg-emerald-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-emerald-700"
+                className="shrink-0 rounded-md bg-emerald-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-emerald-700"
               >
                 Create
               </button>
@@ -154,6 +155,11 @@ function GroupDetailPanel({
   const [phone, setPhone] = useState("");
   const [rowErr, setRowErr] = useState<string | null>(null);
   const [bulkOpen, setBulkOpen] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [removeTarget, setRemoveTarget] = useState<{ id: number; name: string } | null>(null);
+  const nameId = useId();
+  const phoneId = useId();
 
   if (isLoading || !detail) {
     return <p className="text-sm text-zinc-500">Loading group...</p>;
@@ -210,7 +216,7 @@ function GroupDetailPanel({
           </button>
           <button
             type="button"
-            onClick={onDelete}
+            onClick={() => setConfirmDelete(true)}
             className="rounded-md border border-rose-300 dark:border-rose-900 bg-white dark:bg-zinc-950 px-3 py-1.5 text-sm text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950"
           >
             Delete group
@@ -223,8 +229,11 @@ function GroupDetailPanel({
         className="flex flex-wrap items-end gap-2 rounded-md border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 p-3"
       >
         <div className="flex-1 min-w-[140px]">
-          <label className="block text-xs uppercase tracking-wide text-zinc-500">Name</label>
+          <label htmlFor={nameId} className="block text-xs uppercase tracking-wide text-zinc-500">
+            Name
+          </label>
           <input
+            id={nameId}
             value={name}
             onChange={(e) => setName(e.target.value)}
             disabled={full}
@@ -234,8 +243,11 @@ function GroupDetailPanel({
           />
         </div>
         <div className="flex-1 min-w-[180px]">
-          <label className="block text-xs uppercase tracking-wide text-zinc-500">Phone</label>
+          <label htmlFor={phoneId} className="block text-xs uppercase tracking-wide text-zinc-500">
+            Phone
+          </label>
           <input
+            id={phoneId}
             value={phone}
             onChange={(e) => setPhone(e.target.value)}
             disabled={full}
@@ -255,7 +267,7 @@ function GroupDetailPanel({
 
       {rowErr && <p className="text-xs text-rose-600">{rowErr}</p>}
 
-      <div className="overflow-hidden rounded-md border border-zinc-200 dark:border-zinc-800">
+      <div className="overflow-x-auto rounded-md border border-zinc-200 dark:border-zinc-800">
         <table className="w-full text-sm">
           <thead className="bg-zinc-50 dark:bg-zinc-950 text-left text-xs uppercase tracking-wide text-zinc-500">
             <tr>
@@ -282,7 +294,8 @@ function GroupDetailPanel({
                   <td className="px-3 py-2 text-right">
                     <button
                       type="button"
-                      onClick={() => removeContact(c.id)}
+                      onClick={() => setRemoveTarget({ id: c.id, name: c.name })}
+                      aria-label={`Remove ${c.name}`}
                       className="text-xs text-rose-600 hover:underline"
                     >
                       remove
@@ -294,6 +307,45 @@ function GroupDetailPanel({
           </tbody>
         </table>
       </div>
+
+      <ConfirmDialog
+        open={confirmDelete}
+        danger
+        busy={deleting}
+        title={`Delete the group "${detail.name}"?`}
+        confirmLabel="Delete group"
+        cancelLabel="Keep it"
+        onCancel={() => setConfirmDelete(false)}
+        onConfirm={async () => {
+          setDeleting(true);
+          try {
+            await onDelete();
+          } finally {
+            setDeleting(false);
+            setConfirmDelete(false);
+          }
+        }}
+      >
+        <p>
+          This removes the group and its {detail.contacts.length}{" "}
+          {detail.contacts.length === 1 ? "contact" : "contacts"}. It cannot be undone.
+        </p>
+      </ConfirmDialog>
+
+      <ConfirmDialog
+        open={removeTarget != null}
+        danger
+        title={`Remove ${removeTarget?.name ?? "this contact"}?`}
+        confirmLabel="Remove"
+        cancelLabel="Keep"
+        onCancel={() => setRemoveTarget(null)}
+        onConfirm={async () => {
+          if (removeTarget) await removeContact(removeTarget.id);
+          setRemoveTarget(null);
+        }}
+      >
+        <p>They will no longer receive messages sent to this group.</p>
+      </ConfirmDialog>
 
       <BulkAddModal
         open={bulkOpen}

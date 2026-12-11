@@ -1,0 +1,18 @@
+// Turn the backend's machine-readable attempt errors into sentences a person
+// can act on. Unknown text is passed through unchanged.
+
+export function friendlyError(raw: string | null | undefined): string {
+  if (!raw) return "";
+  const e = raw.trim();
+  const l = e.toLowerCase();
+  if (l.startsWith("send_timeout"))
+    return "WhatsApp did not answer in time. The message may still arrive, so check before sending it again.";
+  if (l.startsWith("wa_not_ready"))
+    return "WhatsApp was not connected when this was due. Reconnect on the Connect page and send again.";
+  if (l.startsWith("interrupted"))
+    return "The app stopped before this was confirmed. It may or may not have been sent.";
+  if (l.startsWith("job_aborted"))
+    return "The send stopped because of an internal error. This message was not sent.";
+  if (l.includes("not on whatsapp")) return "This number is not on WhatsApp.";
+  return e;
+}

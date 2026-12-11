@@ -36,7 +36,7 @@ function DashboardInner() {
     return {
       sent24h: sent24hCount,
       stats: [
-        { label: "Friend groups", value: String(groups.length) },
+        { label: "Contact groups", value: String(groups.length) },
         { label: "Contacts", value: String(totalContacts) },
         { label: "Jobs today", value: String(jobsToday) },
         { label: "Sent (24h)", value: String(sent24hCount) },
@@ -50,7 +50,7 @@ function DashboardInner() {
         <div>
           <h1 className="text-2xl font-semibold tracking-tight">Dashboard</h1>
           <p className="text-sm text-zinc-600 dark:text-zinc-400 mt-1">
-            WhatsApp notifications for your friend watchlists.
+            Send WhatsApp announcements to your contact groups.
           </p>
         </div>
         <BackendStatus />
@@ -75,7 +75,7 @@ function DashboardInner() {
         <h2 className="text-base font-semibold">Getting started</h2>
         <ol className="mt-3 list-decimal pl-5 text-sm space-y-1 text-zinc-700 dark:text-zinc-300">
           <li>Open Connect and scan the QR with WhatsApp on your phone.</li>
-          <li>Create a friend group with up to 20 contacts.</li>
+          <li>Create a contact group (for example, a bootcamp batch), up to 20 people.</li>
           <li>Compose a message on Send and dispatch immediately or schedule it.</li>
         </ol>
       </section>

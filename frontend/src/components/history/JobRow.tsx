@@ -1,9 +1,11 @@
 "use client";
 
 import { useState } from "react";
+import ConfirmDialog from "@/components/ConfirmDialog";
 import StatusBadge from "@/components/StatusBadge";
 import { useJobDetail } from "@/hooks/useJobs";
 import type { JobStatus, SendJobRead } from "@/lib/api";
+import { friendlyError } from "@/lib/friendlyError";
 
 const ACTIVE: JobStatus[] = ["pending", "scheduled", "running"];
 
@@ -24,6 +26,8 @@ export default function JobRow({
   onCancel: (id: number) => Promise<void>;
 }) {
   const [open, setOpen] = useState(false);
+  const [confirmCancel, setConfirmCancel] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
   const { detail } = useJobDetail(open ? job.id : null);
 
   // TKT-0022: when the drawer is open, drive the row counter from the
@@ -75,7 +79,7 @@ export default function JobRow({
           {canCancel && (
             <button
               type="button"
-              onClick={() => onCancel(job.id)}
+              onClick={() => setConfirmCancel(true)}
               className="text-xs text-rose-600 hover:underline"
             >
               cancel
@@ -123,8 +127,11 @@ export default function JobRow({
                             <StatusBadge status={a.status} />
                           </td>
                           <td className="px-2 py-1">{fmt(a.sent_at)}</td>
-                          <td className="px-2 py-1 text-rose-600 dark:text-rose-400">
-                            {a.error ?? ""}
+                          <td
+                            className="px-2 py-1 text-rose-600 dark:text-rose-400"
+                            title={a.error ?? undefined}
+                          >
+                            {friendlyError(a.error)}
                           </td>
                         </tr>
                       ))
@@ -136,6 +143,30 @@ export default function JobRow({
           </td>
         </tr>
       )}
+      <ConfirmDialog
+        open={confirmCancel}
+        danger
+        busy={cancelling}
+        title={`Cancel job #${job.id}?`}
+        confirmLabel="Cancel job"
+        cancelLabel="Keep it"
+        onCancel={() => setConfirmCancel(false)}
+        onConfirm={async () => {
+          setCancelling(true);
+          try {
+            await onCancel(job.id);
+          } finally {
+            setCancelling(false);
+            setConfirmCancel(false);
+          }
+        }}
+      >
+        <p>
+          {job.status === "running"
+            ? "Messages already sent stay sent. The rest will not be sent."
+            : "It will not be sent."}
+        </p>
+      </ConfirmDialog>
     </>
   );
 }
