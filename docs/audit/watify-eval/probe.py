@@ -299,8 +299,12 @@ rec("J-13", "jobs", "cancel unknown job", "404", s, s == 404)
 # send with WhatsApp NOT connected: failure must be reported, not "sent"
 s, js, *_ = send({"group_id": JG, "message": "no-wa", "min_delay_s": 1, "max_delay_s": 1})
 jid_nowa = js["id"]
-time.sleep(8)
-s, d, *_ = call("GET", f"/api/jobs/{jid_nowa}", cookies=ck)
+# A job now waits up to 30 s for WhatsApp to come back before failing it.
+for _ in range(45):
+    time.sleep(2)
+    s, d, *_ = call("GET", f"/api/jobs/{jid_nowa}", cookies=ck)
+    if d.get("status") not in ("running", "pending", "scheduled"):
+        break
 errs = [a["error"] for a in d["attempts"]]
 rec("J-14", "jobs", "send while WhatsApp disconnected is reported failed", "job failed; attempts error wa_not_ready:disconnected",
     f"{d['status']} {errs}", d["status"] == "failed" and all(e and e.startswith("wa_not_ready") for e in errs))
